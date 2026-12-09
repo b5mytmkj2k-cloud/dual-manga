@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 4
-                  versionName '1.3'
+                  versionCode 6
+                  versionName '1.5'
               }
 
               signingConfigs {
@@ -168,6 +168,8 @@ jobs:
           import android.database.Cursor;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
+          import android.graphics.BitmapRegionDecoder;
+          import android.graphics.Rect;
           import android.graphics.Color;
           import android.graphics.Matrix;
           import android.graphics.pdf.PdfRenderer;
@@ -201,6 +203,10 @@ jobs:
               interface PageSource {
                   int count();
                   Bitmap load(int index, int reqW, int reqH) throws IOException;
+                  /** Размер страницы (ширина, высота) или null, если узнать не вышло. */
+                  int[] size(int index);
+                  /** Кусок страницы: top и h в единицах size(), результат примерно outW x outH. */
+                  Bitmap loadRegion(int index, int top, int h, int outW, int outH) throws IOException;
                   void close();
               }
 
@@ -334,6 +340,38 @@ jobs:
                   return s;
               }
 
+              static int[] boundsOf(InputStream in) {
+                  try {
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      o.inJustDecodeBounds = true;
+                      BitmapFactory.decodeStream(in, null, o);
+                      if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+                      return new int[]{o.outWidth, o.outHeight};
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              static Bitmap decodeRegion(byte[] data, int top, int h, int outW) throws IOException {
+                  BitmapRegionDecoder d = BitmapRegionDecoder.newInstance(data, 0, data.length, false);
+                  if (d == null) throw new IOException("Картинка не читается");
+                  try {
+                      int w = d.getWidth();
+                      int full = d.getHeight();
+                      int t = Math.max(0, Math.min(top, full - 1));
+                      int bottom = Math.max(t + 1, Math.min(full, t + h));
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      int s = 1;
+                      while (w / (s * 2) >= outW) s *= 2;
+                      o.inSampleSize = s;
+                      Bitmap b = d.decodeRegion(new Rect(0, t, w, bottom), o);
+                      if (b == null) throw new IOException("Кусок страницы не читается");
+                      return b;
+                  } finally {
+                      d.recycle();
+                  }
+              }
+
               static Bitmap rotate(Bitmap b, int degrees) {
                   if (degrees % 360 == 0) return b;
                   Matrix m = new Matrix();
@@ -419,6 +457,29 @@ jobs:
                   }
 
                   @Override
+                  public synchronized int[] size(int i) {
+                      try (PdfRenderer.Page p = renderer.openPage(i)) {
+                          return new int[]{p.getWidth(), p.getHeight()};
+                      } catch (Throwable t) {
+                          return null;
+                      }
+                  }
+
+                  @Override
+                  public synchronized Bitmap loadRegion(int i, int top, int h, int outW, int outH) {
+                      try (PdfRenderer.Page p = renderer.openPage(i)) {
+                          float s = (float) outW / p.getWidth();
+                          Bitmap b = Bitmap.createBitmap(Math.max(1, outW), Math.max(1, outH), Bitmap.Config.ARGB_8888);
+                          b.eraseColor(Color.WHITE);
+                          Matrix m = new Matrix();
+                          m.postScale(s, s);
+                          m.postTranslate(0, -top * s);
+                          p.render(b, null, m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                          return b;
+                      }
+                  }
+
+                  @Override
                   public synchronized void close() {
                       try { renderer.close(); } catch (Exception ignored) { }
                       try { pfd.close(); } catch (Exception ignored) { }
@@ -427,10 +488,56 @@ jobs:
 
               // ---------- CBZ / ZIP ----------
 
+              static boolean isArchiveName(String path) {
+                  String n = path.toLowerCase(Locale.ROOT);
+                  return n.endsWith(".zip") || n.endsWith(".cbz");
+              }
+
+              private static boolean isJunk(String path) {
+                  String n = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+                  if (n.startsWith(".")) return true;
+                  String[] bad = {".txt", ".xml", ".json", ".db", ".nfo", ".url", ".html", ".htm", ".ini", ".log",
+                          ".md", ".sfv", ".md5", ".pdf", ".rar", ".7z", ".exe", ".lnk", ".ds_store", "thumbs.db"};
+                  for (String b : bad) if (n.endsWith(b)) return true;
+                  return false;
+              }
+
+              private static final Charset[] ZIP_CHARSETS = {
+                      StandardCharsets.UTF_8,
+                      Charset.forName("CP866"),
+                      Charset.forName("windows-1251"),
+                      Charset.forName("GBK"),
+                      StandardCharsets.ISO_8859_1
+              };
+
+              /** Имена в архиве бывают в разных кодировках; ISO-8859-1 читает любые байты. */
+              static ZipFile openZipFile(File f) throws IOException {
+                  Throwable last = null;
+                  for (Charset cs : ZIP_CHARSETS) {
+                      try {
+                          return new ZipFile(f, cs);
+                      } catch (Throwable t) {
+                          last = t;
+                      }
+                  }
+                  throw new IOException("Архив повреждён или не читается"
+                          + (last != null && last.getMessage() != null ? " (" + last.getMessage() + ")" : ""));
+              }
+
               static final class ZipSource implements PageSource {
-                  private final File file;
-                  private ZipFile zip;
-                  private final List<String> names = new ArrayList<>();
+                  private static final class Page {
+                      final ZipFile zip;
+                      final String name;
+
+                      Page(ZipFile zip, String name) {
+                          this.zip = zip;
+                          this.name = name;
+                      }
+                  }
+
+                  private final List<File> files = new ArrayList<>();
+                  private final List<ZipFile> zips = new ArrayList<>();
+                  private final List<Page> pages = new ArrayList<>();
 
                   ZipSource(Context ctx, Uri uri) throws IOException {
                       File dir = ctx.getCacheDir();
@@ -438,78 +545,136 @@ jobs:
                       if (old != null) {
                           for (File f : old) if (f.getName().startsWith("book_")) f.delete();
                       }
-                      file = new File(dir, "book_" + System.nanoTime() + ".zip");
+                      long id = System.nanoTime();
+                      File main = new File(dir, "book_" + id + ".zip");
+                      files.add(main);
                       try (InputStream in = ctx.getContentResolver().openInputStream(uri);
-                           OutputStream out = new FileOutputStream(file)) {
+                           OutputStream out = new FileOutputStream(main)) {
                           if (in == null) throw new IOException("Архив не открывается");
                           byte[] buf = new byte[1 << 16];
                           int r;
                           while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
                       }
-                      // Имена в архиве бывают в разных кодировках (русские — CP866/CP1251, китайские — GBK).
-                      // ISO-8859-1 последним: он читает любые байты, имена нужны нам только для порядка страниц.
-                      Charset[] tries = {
-                              StandardCharsets.UTF_8,
-                              Charset.forName("CP866"),
-                              Charset.forName("windows-1251"),
-                              Charset.forName("GBK"),
-                              StandardCharsets.ISO_8859_1
-                      };
-                      Throwable last = null;
-                      boolean ok = false;
-                      for (Charset cs : tries) {
-                          try {
-                              openWith(cs);
-                              ok = true;
-                              break;
-                          } catch (Throwable t) {
-                              last = t;
-                              closeZip();
-                          }
-                      }
-                      if (!ok) {
-                          file.delete();
-                          throw new IOException("Архив повреждён или не читается"
-                                  + (last != null && last.getMessage() != null ? " (" + last.getMessage() + ")" : ""));
-                      }
-                      if (names.isEmpty()) {
+                      try {
+                          ZipFile zf = openZipFile(main);
+                          zips.add(zf);
+                          collect(zf, dir, id, 0);
+                      } catch (IOException | RuntimeException e) {
                           close();
-                          throw new IOException("В архиве нет картинок");
+                          throw e;
+                      }
+                      if (pages.isEmpty()) {
+                          String peek = peekNames();
+                          close();
+                          throw new IOException("В архиве нет картинок. Внутри: " + peek);
                       }
                   }
 
-                  private void openWith(Charset cs) throws IOException {
-                      names.clear();
-                      zip = new ZipFile(file, cs);
-                      Enumeration<? extends ZipEntry> en = zip.entries();
+                  private String peekNames() {
+                      StringBuilder sb = new StringBuilder();
+                      int total = 0;
+                      for (ZipFile z : zips) {
+                          Enumeration<? extends ZipEntry> en = z.entries();
+                          while (en.hasMoreElements()) {
+                              ZipEntry e = en.nextElement();
+                              if (e.isDirectory()) continue;
+                              if (total < 4) {
+                                  if (sb.length() > 0) sb.append(", ");
+                                  String n = e.getName();
+                                  sb.append(n.length() > 40 ? "…" + n.substring(n.length() - 40) : n);
+                              }
+                              total++;
+                          }
+                      }
+                      return total == 0 ? "пусто" : sb + " (всего файлов: " + total + ")";
+                  }
+
+                  /** Собираем страницы: картинки, затем вложенные архивы (главы), по порядку. */
+                  private void collect(ZipFile zf, File dir, long id, int depth) throws IOException {
+                      List<String> images = new ArrayList<>();
+                      List<String> nested = new ArrayList<>();
+                      List<String> others = new ArrayList<>();
+                      Enumeration<? extends ZipEntry> en = zf.entries();
                       while (en.hasMoreElements()) {
                           ZipEntry e = en.nextElement();
                           String n = e.getName();
-                          if (!e.isDirectory() && !n.contains("__MACOSX") && isImage(n)) names.add(n);
+                          if (e.isDirectory() || n.contains("__MACOSX")) continue;
+                          if (isImage(n)) images.add(n);
+                          else if (isArchiveName(n)) nested.add(n);
+                          else if (!isJunk(n)) others.add(n);
                       }
-                      Collections.sort(names, Sources::naturalCompare);
+                      Collections.sort(images, Sources::naturalCompare);
+                      Collections.sort(nested, Sources::naturalCompare);
+                      for (String n : images) pages.add(new Page(zf, n));
+                      if (depth < 2) {
+                          for (String n : nested) {
+                              ZipEntry e = zf.getEntry(n);
+                              if (e == null) continue;
+                              File f = new File(dir, "book_" + id + "_" + files.size() + ".zip");
+                              files.add(f);
+                              try (InputStream in = zf.getInputStream(e); OutputStream out = new FileOutputStream(f)) {
+                                  byte[] buf = new byte[1 << 16];
+                                  int r;
+                                  while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
+                              }
+                              try {
+                                  ZipFile child = openZipFile(f);
+                                  zips.add(child);
+                                  collect(child, dir, id, depth + 1);
+                              } catch (IOException ignored) {
+                                  // битый вложенный архив пропускаем
+                              }
+                          }
+                      }
+                      // картинки без расширения или с необычным: берём всё, что не похоже на мусор
+                      if (images.isEmpty() && nested.isEmpty()) {
+                          Collections.sort(others, Sources::naturalCompare);
+                          for (String n : others) pages.add(new Page(zf, n));
+                      }
                   }
 
-                  @Override public int count() { return names.size(); }
+                  @Override public int count() { return pages.size(); }
 
                   @Override
                   public synchronized Bitmap load(int i, int reqW, int reqH) throws IOException {
-                      ZipEntry e = zip.getEntry(names.get(i));
+                      Page pg = pages.get(i);
+                      ZipEntry e = pg.zip.getEntry(pg.name);
                       if (e == null) throw new IOException("Нет страницы");
-                      try (InputStream in = zip.getInputStream(e)) {
+                      try (InputStream in = pg.zip.getInputStream(e)) {
                           return decode(readAll(in), reqW, reqH);
                       }
                   }
 
-                  private void closeZip() {
-                      try { if (zip != null) zip.close(); } catch (Exception ignored) { }
-                      zip = null;
+                  @Override
+                  public synchronized int[] size(int i) {
+                      Page pg = pages.get(i);
+                      ZipEntry e = pg.zip.getEntry(pg.name);
+                      if (e == null) return null;
+                      try (InputStream in = pg.zip.getInputStream(e)) {
+                          return boundsOf(in);
+                      } catch (IOException ex) {
+                          return null;
+                      }
+                  }
+
+                  @Override
+                  public synchronized Bitmap loadRegion(int i, int top, int h, int outW, int outH) throws IOException {
+                      Page pg = pages.get(i);
+                      ZipEntry e = pg.zip.getEntry(pg.name);
+                      if (e == null) throw new IOException("Нет страницы");
+                      try (InputStream in = pg.zip.getInputStream(e)) {
+                          return decodeRegion(readAll(in), top, h, outW);
+                      }
                   }
 
                   @Override
                   public synchronized void close() {
-                      closeZip();
-                      file.delete();
+                      for (ZipFile z : zips) {
+                          try { z.close(); } catch (Exception ignored) { }
+                      }
+                      zips.clear();
+                      for (File f : files) f.delete();
+                      files.clear();
                   }
               }
 
@@ -563,7 +728,131 @@ jobs:
                       }
                   }
 
+                  @Override
+                  public int[] size(int i) {
+                      try (InputStream in = cr.openInputStream(uris.get(paths.get(i)))) {
+                          return in == null ? null : boundsOf(in);
+                      } catch (IOException e) {
+                          return null;
+                      }
+                  }
+
+                  @Override
+                  public Bitmap loadRegion(int i, int top, int h, int outW, int outH) throws IOException {
+                      try (InputStream in = cr.openInputStream(uris.get(paths.get(i)))) {
+                          if (in == null) throw new IOException("Нет доступа к файлу");
+                          return decodeRegion(readAll(in), top, h, outW);
+                      }
+                  }
+
                   @Override public void close() { }
+              }
+
+              // ---------- Нарезка длинных лент ----------
+
+              /**
+               * Очень высокие страницы (вебтун, «длинная лента») режем на куски по форме экрана.
+               * Обычные страницы не трогаем.
+               */
+              static final class SlicedSource implements PageSource {
+                  private static final float LONG = 3f;
+
+                  private static final class Layout {
+                      final int[] src;
+                      final int[] top;
+                      final int[] h; // -1 — страница целиком
+
+                      Layout(int[] src, int[] top, int[] h) {
+                          this.src = src;
+                          this.top = top;
+                          this.h = h;
+                      }
+                  }
+
+                  private final PageSource base;
+                  private final int[][] sizes;
+                  private volatile Layout map;
+                  private float aspect = -1f;
+
+                  SlicedSource(PageSource base) {
+                      this.base = base;
+                      int n = base.count();
+                      sizes = new int[n][];
+                      for (int i = 0; i < n; i++) sizes[i] = base.size(i);
+                      rebuild(0.5625f);
+                  }
+
+                  /** a — высота / ширина куска. Возвращает true, если нарезка изменилась. */
+                  boolean setAspect(float a) {
+                      if (a <= 0.05f || Math.abs(a - aspect) < 0.01f) return false;
+                      rebuild(a);
+                      return true;
+                  }
+
+                  private void rebuild(float a) {
+                      aspect = a;
+                      List<int[]> rows = new ArrayList<>();
+                      for (int i = 0; i < sizes.length; i++) {
+                          int[] sz = sizes[i];
+                          if (sz == null || sz[0] <= 0 || sz[1] / (float) sz[0] <= LONG) {
+                              rows.add(new int[]{i, 0, -1});
+                              continue;
+                          }
+                          int sliceH = Math.max(1, Math.round(sz[0] * a));
+                          int k = Math.max(1, Math.round(sz[1] / (float) sliceH));
+                          int each = (int) Math.ceil(sz[1] / (double) k);
+                          for (int j = 0; j < k; j++) {
+                              int t = j * each;
+                              int hh = Math.min(each, sz[1] - t);
+                              if (hh > 0) rows.add(new int[]{i, t, hh});
+                          }
+                      }
+                      int n = rows.size();
+                      int[] s = new int[n];
+                      int[] t = new int[n];
+                      int[] h = new int[n];
+                      for (int i = 0; i < n; i++) {
+                          s[i] = rows.get(i)[0];
+                          t[i] = rows.get(i)[1];
+                          h[i] = rows.get(i)[2];
+                      }
+                      map = new Layout(s, t, h);
+                  }
+
+                  int srcPageOf(int v) {
+                      Layout m = map;
+                      if (m.src.length == 0) return 0;
+                      return m.src[Math.max(0, Math.min(v, m.src.length - 1))];
+                  }
+
+                  int firstVirtualOf(int srcPage) {
+                      Layout m = map;
+                      for (int i = 0; i < m.src.length; i++) if (m.src[i] >= srcPage) return i;
+                      return Math.max(0, m.src.length - 1);
+                  }
+
+                  @Override public int count() { return map.src.length; }
+
+                  @Override
+                  public Bitmap load(int i, int reqW, int reqH) throws IOException {
+                      Layout m = map;
+                      if (i < 0 || i >= m.src.length) throw new IOException("Нет страницы");
+                      if (m.h[i] < 0) return base.load(m.src[i], reqW, reqH);
+                      int w = sizes[m.src[i]][0];
+                      float scale = Math.min((float) reqW / w, (float) reqH / m.h[i]);
+                      int outW = Math.max(1, Math.round(w * scale));
+                      int outH = Math.max(1, Math.round(m.h[i] * scale));
+                      return base.loadRegion(m.src[i], m.top[i], m.h[i], outW, outH);
+                  }
+
+                  @Override public int[] size(int i) { return null; }
+
+                  @Override
+                  public Bitmap loadRegion(int i, int top, int h, int outW, int outH) throws IOException {
+                      throw new IOException("не поддерживается");
+                  }
+
+                  @Override public void close() { base.close(); }
               }
           }
           EOF
@@ -907,7 +1196,7 @@ jobs:
               private TextView info;
               private BottomScreen bottom;
 
-              private Sources.PageSource src;
+              private Sources.SlicedSource src;
               private Uri uri;
               private String kind = "file";
               private String title = "";
@@ -992,6 +1281,9 @@ jobs:
                       }
                   });
                   topView.setOnTouchListener((v, e) -> gd.onTouchEvent(e));
+                  topView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                      if (src != null && (r - l != or - ol || b - t != ob - ot)) main.post(this::render);
+                  });
 
                   if (!resolveIntent(getIntent())) {
                       finish();
@@ -1004,7 +1296,7 @@ jobs:
                   final Uri tree = treeUri != null ? treeUri : libraryUri();
                   submit(() -> {
                       try {
-                          Sources.PageSource s = Sources.open(this, u, k);
+                          Sources.SlicedSource s = new Sources.SlicedSource(Sources.open(this, u, k));
                           String name = Sources.displayName(this, u, k);
                           List<Sources.Entry> sib = (tree != null && !"folder".equals(k))
                                   ? Sources.listBooks(getContentResolver(), tree) : null;
@@ -1073,7 +1365,7 @@ jobs:
                   treeUri = tree;
               }
 
-              private void onOpened(Sources.PageSource s, String name, List<Sources.Entry> sib, Uri tree) {
+              private void onOpened(Sources.SlicedSource s, String name, List<Sources.Entry> sib, Uri tree) {
                   if (isDestroyed()) {
                       s.close();
                       return;
@@ -1192,6 +1484,16 @@ jobs:
                   if (src == null) return;
                   final int gen = ++generation;
                   final int rot = rotation();
+                  int vw = topView.getWidth();
+                  int vh = topView.getHeight();
+                  if (vw > 0 && vh > 0) {
+                      float a = (rot % 180 != 0) ? (float) vw / vh : (float) vh / vw;
+                      int srcPage = src.srcPageOf(page);
+                      if (src.setAspect(a)) {
+                          cache.evictAll();
+                          page = src.firstVirtualOf(srcPage);
+                      }
+                  }
                   int n = src.count();
                   load(topView, page, gen, rot);
                   if (bottom != null && bottom.image != null) load(bottom.image, page + 1, gen, rot);
