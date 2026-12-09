@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 3
-                  versionName '1.2'
+                  versionCode 4
+                  versionName '1.3'
               }
 
               signingConfigs {
@@ -446,11 +446,31 @@ jobs:
                           int r;
                           while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
                       }
-                      try {
-                          openWith(StandardCharsets.UTF_8);
-                      } catch (Exception e) {
-                          closeZip();
-                          openWith(Charset.forName("GBK")); // китайские архивы
+                      // Имена в архиве бывают в разных кодировках (русские — CP866/CP1251, китайские — GBK).
+                      // ISO-8859-1 последним: он читает любые байты, имена нужны нам только для порядка страниц.
+                      Charset[] tries = {
+                              StandardCharsets.UTF_8,
+                              Charset.forName("CP866"),
+                              Charset.forName("windows-1251"),
+                              Charset.forName("GBK"),
+                              StandardCharsets.ISO_8859_1
+                      };
+                      Throwable last = null;
+                      boolean ok = false;
+                      for (Charset cs : tries) {
+                          try {
+                              openWith(cs);
+                              ok = true;
+                              break;
+                          } catch (Throwable t) {
+                              last = t;
+                              closeZip();
+                          }
+                      }
+                      if (!ok) {
+                          file.delete();
+                          throw new IOException("Архив повреждён или не читается"
+                                  + (last != null && last.getMessage() != null ? " (" + last.getMessage() + ")" : ""));
                       }
                       if (names.isEmpty()) {
                           close();
