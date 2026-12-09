@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 3
+                  versionName '1.2'
               }
 
               signingConfigs {
@@ -256,6 +256,60 @@ jobs:
                   }
                   String last = uri.getLastPathSegment();
                   return last != null ? last : "Без названия";
+              }
+
+              // ---------- главы в папке ----------
+
+              static final class Entry {
+                  final String name;
+                  final Uri uri;
+
+                  Entry(String name, Uri uri) {
+                      this.name = name;
+                      this.uri = uri;
+                  }
+              }
+
+              static boolean isBook(String name) {
+                  String n = name.toLowerCase(Locale.ROOT);
+                  return n.endsWith(".pdf") || n.endsWith(".cbz") || n.endsWith(".zip");
+              }
+
+              /** «berserk 389.pdf» и «berserk 390.pdf» → одна серия «berserk». */
+              static String seriesKey(String name) {
+                  String n = name.toLowerCase(Locale.ROOT);
+                  int dot = n.lastIndexOf('.');
+                  if (dot > 0) n = n.substring(0, dot);
+                  n = n.replaceAll("\\(\\d+\\)\\s*$", "");
+                  n = n.replaceAll("\\d+", "#");
+                  return n.replaceAll("[\\s_\\-.]+", " ").trim();
+              }
+
+              /** PDF/CBZ/ZIP в папке, отсортированные по номеру. */
+              static List<Entry> listBooks(ContentResolver cr, Uri tree) {
+                  List<Entry> out = new ArrayList<>();
+                  try {
+                      String docId = DocumentsContract.getTreeDocumentId(tree);
+                      Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+                      String[] cols = {
+                              DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                              DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                              DocumentsContract.Document.COLUMN_MIME_TYPE
+                      };
+                      try (Cursor c = cr.query(children, cols, null, null, null)) {
+                          while (c != null && c.moveToNext()) {
+                              String id = c.getString(0);
+                              String name = c.getString(1);
+                              String mime = c.getString(2);
+                              if (name == null || name.startsWith(".")) continue;
+                              if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) continue;
+                              if (isBook(name)) out.add(new Entry(name, DocumentsContract.buildDocumentUriUsingTree(tree, id)));
+                          }
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  Collections.sort(out, (a, b) -> naturalCompare(a.name, b.name));
+                  return out;
               }
 
               // ---------- утилиты ----------
@@ -557,6 +611,8 @@ jobs:
           import android.widget.ScrollView;
           import android.widget.TextView;
 
+          import java.util.List;
+
           import org.json.JSONArray;
           import org.json.JSONException;
           import org.json.JSONObject;
@@ -565,6 +621,7 @@ jobs:
           public class MainActivity extends Activity {
               private static final int REQ_FILE = 1;
               private static final int REQ_FOLDER = 2;
+              private static final int REQ_LIBRARY = 3;
               static final String PREFS = "dualmanga";
 
               private static final String HELP =
@@ -578,12 +635,19 @@ jobs:
                       + "• B — закрыть книгу\n\n"
                       + "Режим «книга»: поверни Thor боком, и экраны встанут рядом, как разворот. "
                       + "Для манги держи так, чтобы верхний экран был справа.\n\n"
-                      + "Из Telegram: нажми на файл → «Открыть в…» → Dual Manga. "
-                      + "Или в меню файла выбери «Сохранить в загрузки» и открой его отсюда (папка Download/Telegram).\n\n"
+                      + "Главы по порядку: в Telegram у файлов нажми ⋮ → «Сохранить в загрузки». "
+                      + "Здесь нажми «Папка с главами» и выбери Download → Telegram. "
+                      + "Дочитал главу до конца — следующая (berserk 389 → 390) откроется сама. "
+                      + "«Назад» на первой странице откроет предыдущую главу.\n\n"
+                      + "Можно и просто открыть файл из Telegram: «Открыть в…» → Dual Manga. "
+                      + "Если этот файл есть в папке с главами, переход на следующую тоже сработает.\n\n"
                       + "Поддерживается: PDF, CBZ, ZIP и папки с картинками (jpg, png, webp). "
                       + "Место, где остановился, запоминается.";
 
               private LinearLayout recentBox;
+              private LinearLayout libraryBox;
+              private TextView libraryTitle;
+              private int libraryLoad;
 
               @Override
               protected void onCreate(Bundle state) {
@@ -599,11 +663,17 @@ jobs:
                   root.addView(text("Dual Manga", 28, true));
                   root.addView(text("Читалка манги сразу на два экрана AYN Thor", 15, false));
                   root.addView(button("📄   Открыть файл (PDF, CBZ, ZIP)", v -> pickFile()));
+                  root.addView(button("📚   Папка с главами (например Download/Telegram)", v -> pickLibrary()));
                   root.addView(button("📁   Открыть папку с картинками", v -> pickFolder()));
                   root.addView(text("Недавние", 20, true));
                   recentBox = new LinearLayout(this);
                   recentBox.setOrientation(LinearLayout.VERTICAL);
                   root.addView(recentBox);
+                  libraryTitle = text("", 20, true);
+                  root.addView(libraryTitle);
+                  libraryBox = new LinearLayout(this);
+                  libraryBox.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(libraryBox);
                   root.addView(text(HELP, 14, false));
                   setContentView(sv);
               }
@@ -612,6 +682,7 @@ jobs:
               protected void onResume() {
                   super.onResume();
                   fillRecent();
+                  fillLibrary();
               }
 
               private void pickFile() {
@@ -619,6 +690,10 @@ jobs:
                   i.addCategory(Intent.CATEGORY_OPENABLE);
                   i.setType("*/*");
                   startActivityForResult(i, REQ_FILE);
+              }
+
+              private void pickLibrary() {
+                  startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_LIBRARY);
               }
 
               private void pickFolder() {
@@ -634,6 +709,11 @@ jobs:
                       getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                   } catch (Exception ignored) {
                   }
+                  if (req == REQ_LIBRARY) {
+                      getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("library", uri.toString()).apply();
+                      fillLibrary();
+                      return;
+                  }
                   open(uri, req == REQ_FOLDER ? "folder" : "file");
               }
 
@@ -642,6 +722,40 @@ jobs:
                   i.putExtra("uri", uri.toString());
                   i.putExtra("kind", kind);
                   startActivity(i);
+              }
+
+              private void fillLibrary() {
+                  String lib = getSharedPreferences(PREFS, MODE_PRIVATE).getString("library", null);
+                  libraryBox.removeAllViews();
+                  if (lib == null) {
+                      libraryTitle.setVisibility(View.GONE);
+                      return;
+                  }
+                  Uri tree = Uri.parse(lib);
+                  libraryTitle.setVisibility(View.VISIBLE);
+                  libraryTitle.setText("📚 " + Sources.displayName(this, tree, "folder"));
+                  libraryBox.addView(text("Загружаю список…", 14, false));
+                  final int load = ++libraryLoad;
+                  new Thread(() -> {
+                      List<Sources.Entry> books = Sources.listBooks(getContentResolver(), tree);
+                      runOnUiThread(() -> {
+                          if (isDestroyed() || load != libraryLoad) return;
+                          libraryBox.removeAllViews();
+                          if (books.isEmpty()) {
+                              libraryBox.addView(text("Здесь нет PDF, CBZ или ZIP. Выбери другую папку.", 14, false));
+                              return;
+                          }
+                          for (Sources.Entry e : books) {
+                              libraryBox.addView(button("📖   " + e.name, v -> {
+                                  Intent i = new Intent(this, ReaderActivity.class);
+                                  i.putExtra("uri", e.uri.toString());
+                                  i.putExtra("kind", "file");
+                                  i.putExtra("tree", tree.toString());
+                                  startActivity(i);
+                              }));
+                          }
+                      });
+                  }).start();
               }
 
               static void addRecent(Context c, String uri, String kind, String title) {
@@ -746,6 +860,8 @@ jobs:
           import android.widget.TextView;
           import android.widget.Toast;
 
+          import java.util.ArrayList;
+          import java.util.List;
           import java.util.concurrent.ExecutorService;
           import java.util.concurrent.Executors;
           import java.util.concurrent.RejectedExecutionException;
@@ -778,6 +894,13 @@ jobs:
               private String posKey = "pos:none";
               private boolean persisted;
               private boolean started;
+              private boolean leaving;
+
+              // соседние главы в той же папке
+              private Uri treeUri;
+              private String startAt = "";
+              private List<Sources.Entry> siblings;
+              private int sibIndex = -1;
 
               private int page;
               private int mode;
@@ -858,11 +981,14 @@ jobs:
                   showInfo("Открываю…", false);
                   final Uri u = uri;
                   final String k = kind;
+                  final Uri tree = treeUri != null ? treeUri : libraryUri();
                   submit(() -> {
                       try {
                           Sources.PageSource s = Sources.open(this, u, k);
                           String name = Sources.displayName(this, u, k);
-                          main.post(() -> onOpened(s, name));
+                          List<Sources.Entry> sib = (tree != null && !"folder".equals(k))
+                                  ? Sources.listBooks(getContentResolver(), tree) : null;
+                          main.post(() -> onOpened(s, name, sib, tree));
                       } catch (Throwable t) {
                           String msg = t.getMessage() != null ? t.getMessage() : t.toString();
                           main.post(() -> {
@@ -885,6 +1011,10 @@ jobs:
                       if (s != null) u = Uri.parse(s);
                       String k = in.getStringExtra("kind");
                       if (k != null) kind = k;
+                      String t = in.getStringExtra("tree");
+                      if (t != null) treeUri = Uri.parse(t);
+                      String at = in.getStringExtra("startAt");
+                      if (at != null) startAt = at;
                       persisted = true;
                   }
                   if (u == null) {
@@ -895,7 +1025,35 @@ jobs:
                   return true;
               }
 
-              private void onOpened(Sources.PageSource s, String name) {
+              private Uri libraryUri() {
+                  String s = prefs.getString("library", null);
+                  return s != null ? Uri.parse(s) : null;
+              }
+
+              /** Ищем текущий файл среди глав той же серии. */
+              private void findSiblings(List<Sources.Entry> all, String name, Uri tree) {
+                  if (all == null || all.isEmpty()) return;
+                  Sources.Entry me = null;
+                  for (Sources.Entry e : all) {
+                      if (e.uri.equals(uri)) { me = e; break; }
+                  }
+                  if (me == null) {
+                      for (Sources.Entry e : all) {
+                          if (e.name.equals(name)) { me = e; break; }
+                      }
+                  }
+                  if (me == null) return;
+                  String key = Sources.seriesKey(me.name);
+                  List<Sources.Entry> same = new ArrayList<>();
+                  for (Sources.Entry e : all) {
+                      if (Sources.seriesKey(e.name).equals(key)) same.add(e);
+                  }
+                  siblings = same;
+                  sibIndex = same.indexOf(me);
+                  treeUri = tree;
+              }
+
+              private void onOpened(Sources.PageSource s, String name, List<Sources.Entry> sib, Uri tree) {
                   if (isDestroyed()) {
                       s.close();
                       return;
@@ -908,10 +1066,17 @@ jobs:
                       return;
                   }
                   posKey = persisted ? "pos:" + uri : "pos:name:" + name + ":" + src.count();
-                  page = Math.max(0, Math.min(prefs.getInt(posKey, 0), src.count() - 1));
+                  findSiblings(sib, name, tree);
                   if (persisted) MainActivity.addRecent(this, uri.toString(), kind, name);
                   syncBottom();
+                  if ("start".equals(startAt)) page = 0;
+                  else if ("end".equals(startAt)) page = Math.max(0, src.count() - effectiveStep());
+                  else page = Math.max(0, Math.min(prefs.getInt(posKey, 0), src.count() - 1));
+                  prefs.edit().putInt(posKey, page).apply();
                   render();
+                  if (siblings != null && siblings.size() > 1) {
+                      showInfo(name + "  (глава " + (sibIndex + 1) + " из " + siblings.size() + " в папке)", true);
+                  }
                   if (!prefs.getBoolean("hinted", false)) {
                       prefs.edit().putBoolean("hinted", true).apply();
                       Toast.makeText(this, "Долгое нажатие на экран или Start — меню", Toast.LENGTH_LONG).show();
@@ -1104,7 +1269,7 @@ jobs:
                   if (src == null) return;
                   int n = page + effectiveStep();
                   if (n >= src.count()) {
-                      showInfo("Конец книги", true);
+                      if (!openSibling(1)) showInfo("Конец книги", true);
                       return;
                   }
                   goTo(n);
@@ -1113,10 +1278,34 @@ jobs:
               void prev() {
                   if (src == null) return;
                   if (page == 0) {
-                      showInfo("Это начало", true);
+                      if (!openSibling(-1)) showInfo("Это начало", true);
                       return;
                   }
                   goTo(Math.max(0, page - effectiveStep()));
+              }
+
+              /** Открыть следующую (dir = 1) или предыдущую (dir = -1) главу из той же папки. */
+              private boolean openSibling(int dir) {
+                  if (leaving) return true;
+                  if (siblings == null || sibIndex < 0 || treeUri == null) return false;
+                  int j = sibIndex + dir;
+                  if (j < 0 || j >= siblings.size()) {
+                      showInfo(dir > 0 ? "Это последняя глава в папке" : "Это первая глава в папке", true);
+                      return true;
+                  }
+                  leaving = true;
+                  Sources.Entry e = siblings.get(j);
+                  Intent i = new Intent(this, ReaderActivity.class);
+                  i.putExtra("uri", e.uri.toString());
+                  i.putExtra("kind", "file");
+                  i.putExtra("tree", treeUri.toString());
+                  i.putExtra("startAt", dir > 0 ? "start" : "end");
+                  Toast.makeText(this, (dir > 0 ? "Дальше: " : "Назад: ") + e.name, Toast.LENGTH_SHORT).show();
+                  startActivity(i);
+                  overridePendingTransition(0, 0);
+                  finish();
+                  overridePendingTransition(0, 0);
+                  return true;
               }
 
               private void goTo(int p) {
@@ -1180,6 +1369,7 @@ jobs:
               boolean handleKey(KeyEvent e) {
                   int action = actionFor(e.getKeyCode());
                   if (action == 0) return false;
+                  if (leaving) return true;
                   if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
                   if (Math.abs(action) > 1 && e.getRepeatCount() > 0) return true;
                   switch (action) {
