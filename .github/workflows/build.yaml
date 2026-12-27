@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 22
-                  versionName '1.21'
+                  versionCode 23
+                  versionName '1.22'
               }
 
               signingConfigs {
@@ -305,6 +305,15 @@ jobs:
                       }
                   });
                   return out;
+              }
+
+              /** Название главы из имени файла: без расширения, подчёркивания — пробелы. */
+              static String chapterTitle(String fileName) {
+                  String t = fileName;
+                  int dot = t.lastIndexOf('.');
+                  if (dot > 0) t = t.substring(0, dot);
+                  t = t.replace('_', ' ').trim();
+                  return t.isEmpty() ? fileName : t;
               }
 
               static boolean hasImages(java.io.File dir) {
@@ -1661,7 +1670,9 @@ jobs:
                               try {
                                   String name = displayNameOf(u);
                                   String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT) : ".jpg";
-                                  File f = new File(dir, nextName(dir, ext));
+                                  File f = Sources.isBook(name)
+                                          ? new File(dir, uniqueName(dir, name))
+                                          : new File(dir, nextName(dir, ext));
                                   InputStream in = getContentResolver().openInputStream(u);
                                   if (in == null) {
                                       lastError = "файл не открылся";
@@ -1926,6 +1937,17 @@ jobs:
                       }
                   });
                   return out;
+              }
+
+              /** Имя книги как есть; если такое уже есть — с номером в скобках. */
+              private String uniqueName(File dir, String name) {
+                  if (!new File(dir, name).exists()) return name;
+                  int dot = name.lastIndexOf('.');
+                  String base = dot > 0 ? name.substring(0, dot) : name;
+                  String ext = dot > 0 ? name.substring(dot) : "";
+                  int n = 2;
+                  while (new File(dir, base + " (" + n + ")" + ext).exists()) n++;
+                  return base + " (" + n + ")" + ext;
               }
 
               /** Имя файла, которого ещё нет в папке (чтобы не перезаписать страницы). */
@@ -2707,12 +2729,25 @@ jobs:
                           seriesMode = true;
                           statusKey = u0.toString();
                           siblings = new ArrayList<Sources.Entry>();
-                          for (java.io.File b : books) siblings.add(new Sources.Entry(b.getName(), Uri.fromFile(b)));
-                          int start = 0;
+                          for (java.io.File b : books) {
+                              siblings.add(new Sources.Entry(Sources.chapterTitle(b.getName()), Uri.fromFile(b)));
+                          }
+                          // помним, на какой главе остановились; иначе первая непрочитанная
+                          int start = -1;
+                          String lastChapter = MainActivity.statusOf(this, "last:" + u0.toString());
                           for (int i = 0; i < siblings.size(); i++) {
-                              if (!"read".equals(MainActivity.statusOf(this, siblings.get(i).uri.toString()))) {
+                              if (siblings.get(i).uri.toString().equals(lastChapter)) {
                                   start = i;
                                   break;
+                              }
+                          }
+                          if (start < 0) {
+                              start = 0;
+                              for (int i = 0; i < siblings.size(); i++) {
+                                  if (!"read".equals(MainActivity.statusOf(this, siblings.get(i).uri.toString()))) {
+                                      start = i;
+                                      break;
+                                  }
                               }
                           }
                           sibIndex = start;
@@ -2878,6 +2913,9 @@ jobs:
                   posKey = persisted ? "pos:" + uri : "pos:name:" + name + ":" + raw.count();
                   findSiblings(sib, name, tree);
                   if (persisted) MainActivity.addRecent(this, uri.toString(), kind, name);
+                  if (seriesMode && statusKey != null) {
+                      MainActivity.setStatus(this, "last:" + statusKey, uri.toString());
+                  }
                   String sk = statusKey != null ? statusKey : uri.toString();
                   if (persisted && !"read".equals(MainActivity.statusOf(this, sk))) {
                       MainActivity.setStatus(this, sk, "reading");
@@ -3569,7 +3607,8 @@ jobs:
               private void markRead() {
                   if (!persisted || uri == null) return;
                   if (seriesMode && siblings != null) {
-                      // серия: «прочитано» только после последней главы, до этого «не дочитано»
+                      // серия: глава отмечается отдельно, всей папке «прочитано» только после последней главы
+                      MainActivity.setStatus(this, uri.toString(), "read");
                       boolean last = sibIndex >= siblings.size() - 1;
                       MainActivity.setStatus(this, statusKey != null ? statusKey : uri.toString(), last ? "read" : "reading");
                   } else {
