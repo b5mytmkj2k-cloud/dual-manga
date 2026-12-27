@@ -1,0 +1,3777 @@
+# Dual Manga — читалка манги на два экрана AYN Thor.
+# Положи этот файл в репозиторий по пути .github/workflows/build.yml
+# GitHub сам соберёт APK и выложит его в раздел Releases.
+name: Build Dual Manga
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Signing key (created once, so updates install over the old version)
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Dual Manga"
+            git config user.name "github-actions"
+            git config user.email "github-actions@users.noreply.github.com"
+            git add debug.keystore
+            git commit -m "Add signing key"
+            git push
+          fi
+
+      - name: Create project
+        run: |
+          mkdir -p "$(dirname "settings.gradle")"
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "DualManga"
+          include ':app'
+          EOF
+          mkdir -p "$(dirname "build.gradle")"
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+          mkdir -p "$(dirname "gradle.properties")"
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          EOF
+          mkdir -p "$(dirname "app/build.gradle")"
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.dualmanga'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.dualmanga'
+                  minSdk 30
+                  targetSdk 34
+                  versionCode 21
+                  versionName '1.20'
+              }
+
+              signingConfigs {
+                  debug {
+                      storeFile rootProject.file('debug.keystore')
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          mkdir -p "$(dirname "app/src/main/AndroidManifest.xml")"
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:label="Dual Manga"
+                  android:icon="@drawable/ic_launcher"
+                  android:largeHeap="true"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".ReaderActivity"
+                      android:exported="true"
+                      android:label="Читать в Dual Manga"
+                      android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+                      android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:scheme="content" />
+                          <data android:mimeType="application/pdf" />
+                          <data android:mimeType="application/zip" />
+                          <data android:mimeType="application/x-zip-compressed" />
+                          <data android:mimeType="application/x-cbz" />
+                          <data android:mimeType="application/vnd.comicbook+zip" />
+                          <data android:mimeType="application/octet-stream" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="application/pdf" />
+                          <data android:mimeType="application/zip" />
+                          <data android:mimeType="application/x-zip-compressed" />
+                          <data android:mimeType="application/x-cbz" />
+                          <data android:mimeType="application/vnd.comicbook+zip" />
+                          <data android:mimeType="application/octet-stream" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p "$(dirname "app/src/main/res/drawable/ic_launcher.xml")"
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#1E1E2E" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#F5F5F5" android:pathData="M22,14h64v38h-64z"/>
+              <path android:fillColor="#F5F5F5" android:pathData="M30,58h48v36h-48z"/>
+              <path android:fillColor="#E63946" android:pathData="M48,22h12v22h-12z"/>
+              <path android:fillColor="#E63946" android:pathData="M48,64h12v24h-12z"/>
+          </vector>
+          EOF
+          mkdir -p "$(dirname "app/src/main/java/com/dualmanga/Sources.java")"
+          cat > app/src/main/java/com/dualmanga/Sources.java <<'EOF'
+          package com.dualmanga;
+
+          import android.content.ContentResolver;
+          import android.content.Context;
+          import android.database.Cursor;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.BitmapRegionDecoder;
+          import android.graphics.Rect;
+          import android.graphics.Color;
+          import android.graphics.Matrix;
+          import android.graphics.pdf.PdfRenderer;
+          import android.net.Uri;
+          import android.os.ParcelFileDescriptor;
+          import android.provider.DocumentsContract;
+          import android.provider.OpenableColumns;
+
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.nio.charset.Charset;
+          import java.nio.charset.StandardCharsets;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Enumeration;
+          import java.util.HashMap;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.zip.ZipEntry;
+          import java.util.zip.ZipFile;
+
+          /** Источники страниц: PDF, CBZ/ZIP и папки с картинками. */
+          final class Sources {
+              private Sources() {}
+
+              interface PageSource {
+                  int count();
+                  Bitmap load(int index, int reqW, int reqH) throws IOException;
+                  /** Размер страницы (ширина, высота) или null, если узнать не вышло. */
+                  int[] size(int index);
+                  /** Кусок страницы: top и h в единицах size(), результат примерно outW x outH. */
+                  Bitmap loadRegion(int index, int top, int h, int outW, int outH) throws IOException;
+                  void close();
+              }
+
+              static PageSource open(Context ctx, Uri uri, String kind) throws IOException {
+                  ContentResolver cr = ctx.getContentResolver();
+                  if ("local".equals(kind)) {
+                      // папка полки: картинки или один файл книги (PDF/CBZ/ZIP) внутри
+                      java.io.File dir = new java.io.File(uri.getPath());
+                      java.io.File[] fs = dir.listFiles();
+                      if (fs != null) {
+                          for (java.io.File f : fs) {
+                              if (f.isFile() && isImage(f.getName())) return new LocalFolderSource(dir);
+                          }
+                          for (java.io.File f : fs) {
+                              if (f.isFile() && isBook(f.getName())) return open(ctx, Uri.fromFile(f), "file");
+                          }
+                      }
+                      return new LocalFolderSource(dir);
+                  }
+                  if ("folder".equals(kind)) return new FolderSource(cr, uri);
+                  String magic = sniff(cr, uri);
+                  if ("pdf".equals(magic)) return new PdfSource(cr, uri);
+                  if ("zip".equals(magic)) return new ZipSource(ctx, uri);
+                  if ("rar".equals(magic)) {
+                      throw new IOException("CBR/RAR пока не поддерживается. Распакуй архив в папку и открой папку.");
+                  }
+                  throw new IOException("Неизвестный формат. Нужен PDF, CBZ или ZIP.");
+              }
+
+              /** Определяем формат по первым байтам файла, а не по имени. */
+              static String sniff(ContentResolver cr, Uri uri) throws IOException {
+                  byte[] b = new byte[4];
+                  int n = 0;
+                  try (InputStream in = cr.openInputStream(uri)) {
+                      if (in == null) throw new IOException("Файл не открывается");
+                      while (n < 4) {
+                          int r = in.read(b, n, 4 - n);
+                          if (r < 0) break;
+                          n += r;
+                      }
+                  }
+                  if (n < 4) return "?";
+                  if (b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F') return "pdf";
+                  if (b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4) return "zip";
+                  if (b[0] == 'R' && b[1] == 'a' && b[2] == 'r' && b[3] == '!') return "rar";
+                  return "?";
+              }
+
+              static String displayName(Context ctx, Uri uri, String kind) {
+                  if ("local".equals(kind)) return new java.io.File(uri.getPath()).getName();
+                  try {
+                      if ("folder".equals(kind)) {
+                          String id = DocumentsContract.getTreeDocumentId(uri);
+                          int colon = id.lastIndexOf(':');
+                          String s = colon >= 0 ? id.substring(colon + 1) : id;
+                          int slash = s.lastIndexOf('/');
+                          s = slash >= 0 ? s.substring(slash + 1) : s;
+                          return s.isEmpty() ? "Папка" : s;
+                      }
+                      try (Cursor c = ctx.getContentResolver().query(uri,
+                              new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                          if (c != null && c.moveToFirst()) {
+                              String name = c.getString(0);
+                              if (name != null) return name;
+                          }
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  String last = uri.getLastPathSegment();
+                  return last != null ? last : "Без названия";
+              }
+
+              // ---------- главы в папке ----------
+
+              static final class Entry {
+                  final String name;
+                  final Uri uri;
+
+                  Entry(String name, Uri uri) {
+                      this.name = name;
+                      this.uri = uri;
+                  }
+              }
+
+              static boolean isBook(String name) {
+                  String n = name.toLowerCase(Locale.ROOT);
+                  return n.endsWith(".pdf") || n.endsWith(".cbz") || n.endsWith(".zip");
+              }
+
+              /** «berserk 389.pdf» и «berserk 390.pdf» → одна серия «berserk». */
+              static String seriesKey(String name) {
+                  String n = name.toLowerCase(Locale.ROOT);
+                  int dot = n.lastIndexOf('.');
+                  if (dot > 0) n = n.substring(0, dot);
+                  n = n.replaceAll("\\(\\d+\\)\\s*$", "");
+                  n = n.replaceAll("\\d+", "#");
+                  return n.replaceAll("[\\s_\\-.]+", " ").trim();
+              }
+
+              /** PDF/CBZ/ZIP в папке, отсортированные по номеру. */
+              static List<Entry> listBooks(ContentResolver cr, Uri tree) {
+                  List<Entry> out = new ArrayList<>();
+                  try {
+                      String docId = DocumentsContract.getTreeDocumentId(tree);
+                      Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+                      String[] cols = {
+                              DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                              DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                              DocumentsContract.Document.COLUMN_MIME_TYPE
+                      };
+                      try (Cursor c = cr.query(children, cols, null, null, null)) {
+                          while (c != null && c.moveToNext()) {
+                              String id = c.getString(0);
+                              String name = c.getString(1);
+                              String mime = c.getString(2);
+                              if (name == null || name.startsWith(".")) continue;
+                              if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) continue;
+                              if (isBook(name)) out.add(new Entry(name, DocumentsContract.buildDocumentUriUsingTree(tree, id)));
+                          }
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  Collections.sort(out, new java.util.Comparator<Entry>() {
+                      @Override public int compare(Entry a, Entry b) { return naturalCompare(a.name, b.name); }
+                  });
+                  return out;
+              }
+
+              // ---------- утилиты ----------
+
+              static Bitmap decode(byte[] data, int reqW, int reqH) throws IOException {
+                  BitmapFactory.Options o = new BitmapFactory.Options();
+                  o.inJustDecodeBounds = true;
+                  BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                  if (o.outWidth <= 0 || o.outHeight <= 0) throw new IOException("Картинка не читается");
+                  o.inSampleSize = sampleSize(o.outWidth, o.outHeight, reqW, reqH);
+                  o.inJustDecodeBounds = false;
+                  Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                  if (b == null) throw new IOException("Картинка не читается");
+                  return b;
+              }
+
+              /** Уменьшаем огромные картинки, но не меньше, чем нужно экрану. */
+              static int sampleSize(int w, int h, int reqW, int reqH) {
+                  float scale = Math.min((float) reqW / w, (float) reqH / h);
+                  int s = 1;
+                  while (scale > 0 && s * 2 * scale <= 1f) s *= 2;
+                  return s;
+              }
+
+              static int[] boundsOf(InputStream in) {
+                  try {
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      o.inJustDecodeBounds = true;
+                      BitmapFactory.decodeStream(in, null, o);
+                      if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+                      return new int[]{o.outWidth, o.outHeight};
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              static Bitmap decodeRegion(byte[] data, int top, int h, int outW) throws IOException {
+                  BitmapRegionDecoder d = BitmapRegionDecoder.newInstance(data, 0, data.length, false);
+                  if (d == null) throw new IOException("Картинка не читается");
+                  try {
+                      int w = d.getWidth();
+                      int full = d.getHeight();
+                      int t = Math.max(0, Math.min(top, full - 1));
+                      int bottom = Math.max(t + 1, Math.min(full, t + h));
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      int s = 1;
+                      while (w / (s * 2) >= outW) s *= 2;
+                      o.inSampleSize = s;
+                      Bitmap b = d.decodeRegion(new Rect(0, t, w, bottom), o);
+                      if (b == null) throw new IOException("Кусок страницы не читается");
+                      return b;
+                  } finally {
+                      d.recycle();
+                  }
+              }
+
+              static Bitmap rotate(Bitmap b, int degrees) {
+                  if (degrees % 360 == 0) return b;
+                  Matrix m = new Matrix();
+                  m.postRotate(degrees);
+                  Bitmap r = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+                  if (r != b) b.recycle();
+                  return r;
+              }
+
+              static byte[] readAll(InputStream in) throws IOException {
+                  ByteArrayOutputStream bo = new ByteArrayOutputStream(1 << 20);
+                  byte[] buf = new byte[1 << 16];
+                  int r;
+                  while ((r = in.read(buf)) != -1) bo.write(buf, 0, r);
+                  return bo.toByteArray();
+              }
+
+              static boolean isImage(String path) {
+                  String n = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+                  if (n.startsWith(".")) return false;
+                  return n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png")
+                          || n.endsWith(".webp") || n.endsWith(".gif") || n.endsWith(".bmp")
+                          || n.endsWith(".avif") || n.endsWith(".heic") || n.endsWith(".heif");
+              }
+
+              private static String stripZeros(String s) {
+                  int i = 0;
+                  while (i < s.length() - 1 && s.charAt(i) == '0') i++;
+                  return s.substring(i);
+              }
+
+              /** «Естественная» сортировка: 2.jpg идёт раньше 10.jpg. */
+              static final java.util.Comparator<String> NATURAL = new java.util.Comparator<String>() {
+                  @Override public int compare(String a, String b) { return naturalCompare(a, b); }
+              };
+
+              static int naturalCompare(String a, String b) {
+                  int i = 0, j = 0;
+                  int na = a.length(), nb = b.length();
+                  while (i < na && j < nb) {
+                      char ca = a.charAt(i), cb = b.charAt(j);
+                      if (Character.isDigit(ca) && Character.isDigit(cb)) {
+                          int si = i, sj = j;
+                          while (i < na && Character.isDigit(a.charAt(i))) i++;
+                          while (j < nb && Character.isDigit(b.charAt(j))) j++;
+                          String da = stripZeros(a.substring(si, i));
+                          String db = stripZeros(b.substring(sj, j));
+                          if (da.length() != db.length()) return da.length() - db.length();
+                          int c = da.compareTo(db);
+                          if (c != 0) return c;
+                      } else {
+                          int c = Character.compare(Character.toLowerCase(ca), Character.toLowerCase(cb));
+                          if (c != 0) return c;
+                          i++;
+                          j++;
+                      }
+                  }
+                  return (na - i) - (nb - j);
+              }
+
+              // ---------- PDF ----------
+
+              static final class PdfSource implements PageSource {
+                  private final ParcelFileDescriptor pfd;
+                  private final PdfRenderer renderer;
+
+                  PdfSource(ContentResolver cr, Uri uri) throws IOException {
+                      ParcelFileDescriptor fd = cr.openFileDescriptor(uri, "r");
+                      if (fd == null) throw new IOException("PDF не открывается");
+                      pfd = fd;
+                      renderer = new PdfRenderer(fd);
+                  }
+
+                  @Override public int count() { return renderer.getPageCount(); }
+
+                  @Override
+                  public synchronized Bitmap load(int i, int reqW, int reqH) {
+                      try (PdfRenderer.Page p = renderer.openPage(i)) {
+                          float scale = Math.min((float) reqW / p.getWidth(), (float) reqH / p.getHeight());
+                          int w = Math.max(1, Math.round(p.getWidth() * scale));
+                          int h = Math.max(1, Math.round(p.getHeight() * scale));
+                          Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                          b.eraseColor(Color.WHITE);
+                          p.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                          return b;
+                      }
+                  }
+
+                  @Override
+                  public synchronized int[] size(int i) {
+                      try (PdfRenderer.Page p = renderer.openPage(i)) {
+                          return new int[]{p.getWidth(), p.getHeight()};
+                      } catch (Throwable t) {
+                          return null;
+                      }
+                  }
+
+                  @Override
+                  public synchronized Bitmap loadRegion(int i, int top, int h, int outW, int outH) {
+                      try (PdfRenderer.Page p = renderer.openPage(i)) {
+                          float s = (float) outW / p.getWidth();
+                          Bitmap b = Bitmap.createBitmap(Math.max(1, outW), Math.max(1, outH), Bitmap.Config.ARGB_8888);
+                          b.eraseColor(Color.WHITE);
+                          Matrix m = new Matrix();
+                          m.postScale(s, s);
+                          m.postTranslate(0, -top * s);
+                          p.render(b, null, m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                          return b;
+                      }
+                  }
+
+                  @Override
+                  public synchronized void close() {
+                      try { renderer.close(); } catch (Exception ignored) { }
+                      try { pfd.close(); } catch (Exception ignored) { }
+                  }
+              }
+
+              // ---------- CBZ / ZIP ----------
+
+              static boolean isArchiveName(String path) {
+                  String n = path.toLowerCase(Locale.ROOT);
+                  return n.endsWith(".zip") || n.endsWith(".cbz");
+              }
+
+              private static boolean isJunk(String path) {
+                  String n = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+                  if (n.startsWith(".")) return true;
+                  String[] bad = {".txt", ".xml", ".json", ".db", ".nfo", ".url", ".html", ".htm", ".ini", ".log",
+                          ".md", ".sfv", ".md5", ".pdf", ".rar", ".7z", ".exe", ".lnk", ".ds_store", "thumbs.db"};
+                  for (String b : bad) if (n.endsWith(b)) return true;
+                  return false;
+              }
+
+              private static final Charset[] ZIP_CHARSETS = {
+                      StandardCharsets.UTF_8,
+                      Charset.forName("CP866"),
+                      Charset.forName("windows-1251"),
+                      Charset.forName("GBK"),
+                      StandardCharsets.ISO_8859_1
+              };
+
+              /** Имена в архиве бывают в разных кодировках; ISO-8859-1 читает любые байты. */
+              static ZipFile openZipFile(File f) throws IOException {
+                  Throwable last = null;
+                  for (Charset cs : ZIP_CHARSETS) {
+                      try {
+                          return new ZipFile(f, cs);
+                      } catch (Throwable t) {
+                          last = t;
+                      }
+                  }
+                  throw new IOException("Архив повреждён или не читается"
+                          + (last != null && last.getMessage() != null ? " (" + last.getMessage() + ")" : ""));
+              }
+
+              static final class ZipSource implements PageSource {
+                  private static final class Page {
+                      final ZipFile zip;
+                      final String name;
+
+                      Page(ZipFile zip, String name) {
+                          this.zip = zip;
+                          this.name = name;
+                      }
+                  }
+
+                  private final List<File> files = new ArrayList<>();
+                  private final List<ZipFile> zips = new ArrayList<>();
+                  private final List<Page> pages = new ArrayList<>();
+
+                  ZipSource(Context ctx, Uri uri) throws IOException {
+                      File dir = ctx.getCacheDir();
+                      File[] old = dir.listFiles();
+                      if (old != null) {
+                          for (File f : old) if (f.getName().startsWith("book_")) f.delete();
+                      }
+                      long id = System.nanoTime();
+                      File main = new File(dir, "book_" + id + ".zip");
+                      files.add(main);
+                      try (InputStream in = ctx.getContentResolver().openInputStream(uri);
+                           OutputStream out = new FileOutputStream(main)) {
+                          if (in == null) throw new IOException("Архив не открывается");
+                          byte[] buf = new byte[1 << 16];
+                          int r;
+                          while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
+                      }
+                      try {
+                          ZipFile zf = openZipFile(main);
+                          zips.add(zf);
+                          collect(zf, dir, id, 0);
+                      } catch (IOException | RuntimeException e) {
+                          close();
+                          throw e;
+                      }
+                      if (pages.isEmpty()) {
+                          String peek = peekNames();
+                          close();
+                          throw new IOException("В архиве нет картинок. Внутри: " + peek);
+                      }
+                  }
+
+                  private String peekNames() {
+                      StringBuilder sb = new StringBuilder();
+                      int total = 0;
+                      for (ZipFile z : zips) {
+                          Enumeration<? extends ZipEntry> en = z.entries();
+                          while (en.hasMoreElements()) {
+                              ZipEntry e = en.nextElement();
+                              if (e.isDirectory()) continue;
+                              if (total < 4) {
+                                  if (sb.length() > 0) sb.append(", ");
+                                  String n = e.getName();
+                                  sb.append(n.length() > 40 ? "…" + n.substring(n.length() - 40) : n);
+                              }
+                              total++;
+                          }
+                      }
+                      return total == 0 ? "пусто" : sb + " (всего файлов: " + total + ")";
+                  }
+
+                  /** Собираем страницы: картинки, затем вложенные архивы (главы), по порядку. */
+                  private void collect(ZipFile zf, File dir, long id, int depth) throws IOException {
+                      List<String> images = new ArrayList<>();
+                      List<String> nested = new ArrayList<>();
+                      List<String> others = new ArrayList<>();
+                      Enumeration<? extends ZipEntry> en = zf.entries();
+                      while (en.hasMoreElements()) {
+                          ZipEntry e = en.nextElement();
+                          String n = e.getName();
+                          if (e.isDirectory() || n.contains("__MACOSX")) continue;
+                          if (isImage(n)) images.add(n);
+                          else if (isArchiveName(n)) nested.add(n);
+                          else if (!isJunk(n)) others.add(n);
+                      }
+                      Collections.sort(images, NATURAL);
+                      Collections.sort(nested, NATURAL);
+                      for (String n : images) pages.add(new Page(zf, n));
+                      if (depth < 2) {
+                          for (String n : nested) {
+                              ZipEntry e = zf.getEntry(n);
+                              if (e == null) continue;
+                              File f = new File(dir, "book_" + id + "_" + files.size() + ".zip");
+                              files.add(f);
+                              try (InputStream in = zf.getInputStream(e); OutputStream out = new FileOutputStream(f)) {
+                                  byte[] buf = new byte[1 << 16];
+                                  int r;
+                                  while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
+                              }
+                              try {
+                                  ZipFile child = openZipFile(f);
+                                  zips.add(child);
+                                  collect(child, dir, id, depth + 1);
+                              } catch (IOException ignored) {
+                                  // битый вложенный архив пропускаем
+                              }
+                          }
+                      }
+                      // картинки без расширения или с необычным: берём всё, что не похоже на мусор
+                      if (images.isEmpty() && nested.isEmpty()) {
+                          Collections.sort(others, NATURAL);
+                          for (String n : others) pages.add(new Page(zf, n));
+                      }
+                  }
+
+                  @Override public int count() { return pages.size(); }
+
+                  @Override
+                  public synchronized Bitmap load(int i, int reqW, int reqH) throws IOException {
+                      Page pg = pages.get(i);
+                      ZipEntry e = pg.zip.getEntry(pg.name);
+                      if (e == null) throw new IOException("Нет страницы");
+                      try (InputStream in = pg.zip.getInputStream(e)) {
+                          return decode(readAll(in), reqW, reqH);
+                      }
+                  }
+
+                  @Override
+                  public synchronized int[] size(int i) {
+                      Page pg = pages.get(i);
+                      ZipEntry e = pg.zip.getEntry(pg.name);
+                      if (e == null) return null;
+                      try (InputStream in = pg.zip.getInputStream(e)) {
+                          return boundsOf(in);
+                      } catch (IOException ex) {
+                          return null;
+                      }
+                  }
+
+                  @Override
+                  public synchronized Bitmap loadRegion(int i, int top, int h, int outW, int outH) throws IOException {
+                      Page pg = pages.get(i);
+                      ZipEntry e = pg.zip.getEntry(pg.name);
+                      if (e == null) throw new IOException("Нет страницы");
+                      try (InputStream in = pg.zip.getInputStream(e)) {
+                          return decodeRegion(readAll(in), top, h, outW);
+                      }
+                  }
+
+                  @Override
+                  public synchronized void close() {
+                      for (ZipFile z : zips) {
+                          try { z.close(); } catch (Exception ignored) { }
+                      }
+                      zips.clear();
+                      for (File f : files) f.delete();
+                      files.clear();
+                  }
+              }
+
+              // ---------- Папка с картинками ----------
+
+              /** Папка картинок внутри приложения (импортированная пользователем). */
+              static final class LocalFolderSource implements PageSource {
+                  private final List<java.io.File> files = new ArrayList<>();
+
+                  LocalFolderSource(java.io.File dir) throws IOException {
+                      java.io.File[] fs = dir.listFiles();
+                      if (fs != null) {
+                          for (java.io.File f : fs) {
+                              if (f.isFile() && isImage(f.getName())) files.add(f);
+                          }
+                      }
+                      Collections.sort(files, new java.util.Comparator<java.io.File>() {
+                          @Override public int compare(java.io.File a, java.io.File b) {
+                              return naturalCompare(a.getName(), b.getName());
+                          }
+                      });
+                      if (files.isEmpty()) throw new IOException("В папке «" + dir.getName() + "» нет картинок и PDF/CBZ/ZIP. Файлов всего: " + (fs == null ? 0 : fs.length));
+                  }
+
+                  @Override public int count() { return files.size(); }
+
+                  @Override
+                  public Bitmap load(int i, int reqW, int reqH) throws IOException {
+                      try (InputStream in = new java.io.FileInputStream(files.get(i))) {
+                          return decode(readAll(in), reqW, reqH);
+                      }
+                  }
+
+                  @Override
+                  public int[] size(int i) {
+                      try (InputStream in = new java.io.FileInputStream(files.get(i))) {
+                          return boundsOf(in);
+                      } catch (IOException e) {
+                          return null;
+                      }
+                  }
+
+                  @Override
+                  public Bitmap loadRegion(int i, int top, int h, int outW, int outH) throws IOException {
+                      try (InputStream in = new java.io.FileInputStream(files.get(i))) {
+                          return decodeRegion(readAll(in), top, h, outW);
+                      }
+                  }
+
+                  @Override public void close() { }
+              }
+
+              static final class FolderSource implements PageSource {
+                  private final ContentResolver cr;
+                  private final List<String> paths = new ArrayList<>();
+                  private final Map<String, Uri> uris = new HashMap<>();
+
+                  FolderSource(ContentResolver cr, Uri tree) throws IOException {
+                      this.cr = cr;
+                      walk(tree, DocumentsContract.getTreeDocumentId(tree), "", 0);
+                      Collections.sort(paths, NATURAL);
+                      if (paths.isEmpty()) throw new IOException("В папке нет картинок");
+                  }
+
+                  private void walk(Uri tree, String docId, String prefix, int depth) {
+                      Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+                      String[] cols = {
+                              DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                              DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                              DocumentsContract.Document.COLUMN_MIME_TYPE
+                      };
+                      List<String[]> dirs = new ArrayList<>();
+                      try (Cursor c = cr.query(children, cols, null, null, null)) {
+                          while (c != null && c.moveToNext()) {
+                              String id = c.getString(0);
+                              String name = c.getString(1);
+                              String mime = c.getString(2);
+                              if (name == null || name.startsWith(".")) continue;
+                              if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                                  if (depth < 3) dirs.add(new String[]{id, name});
+                              } else if (isImage(name) || (mime != null && mime.startsWith("image/"))) {
+                                  String path = prefix + name;
+                                  paths.add(path);
+                                  uris.put(path, DocumentsContract.buildDocumentUriUsingTree(tree, id));
+                              }
+                          }
+                      }
+                      for (String[] d : dirs) walk(tree, d[0], prefix + d[1] + "/", depth + 1);
+                  }
+
+                  @Override public int count() { return paths.size(); }
+
+                  @Override
+                  public Bitmap load(int i, int reqW, int reqH) throws IOException {
+                      try (InputStream in = cr.openInputStream(uris.get(paths.get(i)))) {
+                          if (in == null) throw new IOException("Нет доступа к файлу");
+                          return decode(readAll(in), reqW, reqH);
+                      }
+                  }
+
+                  @Override
+                  public int[] size(int i) {
+                      try (InputStream in = cr.openInputStream(uris.get(paths.get(i)))) {
+                          return in == null ? null : boundsOf(in);
+                      } catch (IOException e) {
+                          return null;
+                      }
+                  }
+
+                  @Override
+                  public Bitmap loadRegion(int i, int top, int h, int outW, int outH) throws IOException {
+                      try (InputStream in = cr.openInputStream(uris.get(paths.get(i)))) {
+                          if (in == null) throw new IOException("Нет доступа к файлу");
+                          return decodeRegion(readAll(in), top, h, outW);
+                      }
+                  }
+
+                  @Override public void close() { }
+              }
+
+              // ---------- Нарезка длинных лент ----------
+
+              /**
+               * Очень высокие страницы (вебтун, «длинная лента») режем на куски по форме экрана.
+               * Обычные страницы не трогаем.
+               */
+              static final class SlicedSource implements PageSource {
+                  private static final float LONG = 3f;
+
+                  private static final class Layout {
+                      final int[] src;
+                      final int[] top;
+                      final int[] h; // -1 — страница целиком
+
+                      Layout(int[] src, int[] top, int[] h) {
+                          this.src = src;
+                          this.top = top;
+                          this.h = h;
+                      }
+                  }
+
+                  private final PageSource base;
+                  private final int[][] sizes;
+                  private volatile Layout map;
+                  private float aspect = -1f;
+
+                  SlicedSource(PageSource base) {
+                      this.base = base;
+                      int n = base.count();
+                      sizes = new int[n][];
+                      for (int i = 0; i < n; i++) sizes[i] = base.size(i);
+                      rebuild(0.5625f);
+                  }
+
+                  /** a — высота / ширина куска. Возвращает true, если нарезка изменилась. */
+                  boolean setAspect(float a) {
+                      if (a <= 0.05f || Math.abs(a - aspect) < 0.01f) return false;
+                      rebuild(a);
+                      return true;
+                  }
+
+                  private void rebuild(float a) {
+                      aspect = a;
+                      List<int[]> rows = new ArrayList<>();
+                      for (int i = 0; i < sizes.length; i++) {
+                          int[] sz = sizes[i];
+                          if (sz == null || sz[0] <= 0 || sz[1] / (float) sz[0] <= LONG) {
+                              rows.add(new int[]{i, 0, -1});
+                              continue;
+                          }
+                          int sliceH = Math.max(1, Math.round(sz[0] * a));
+                          int k = Math.max(1, Math.round(sz[1] / (float) sliceH));
+                          int each = (int) Math.ceil(sz[1] / (double) k);
+                          for (int j = 0; j < k; j++) {
+                              int t = j * each;
+                              int hh = Math.min(each, sz[1] - t);
+                              if (hh > 0) rows.add(new int[]{i, t, hh});
+                          }
+                      }
+                      int n = rows.size();
+                      int[] s = new int[n];
+                      int[] t = new int[n];
+                      int[] h = new int[n];
+                      for (int i = 0; i < n; i++) {
+                          s[i] = rows.get(i)[0];
+                          t[i] = rows.get(i)[1];
+                          h[i] = rows.get(i)[2];
+                      }
+                      map = new Layout(s, t, h);
+                  }
+
+                  int srcPageOf(int v) {
+                      Layout m = map;
+                      if (m.src.length == 0) return 0;
+                      return m.src[Math.max(0, Math.min(v, m.src.length - 1))];
+                  }
+
+                  int firstVirtualOf(int srcPage) {
+                      Layout m = map;
+                      for (int i = 0; i < m.src.length; i++) if (m.src[i] >= srcPage) return i;
+                      return Math.max(0, m.src.length - 1);
+                  }
+
+                  @Override public int count() { return map.src.length; }
+
+                  @Override
+                  public Bitmap load(int i, int reqW, int reqH) throws IOException {
+                      Layout m = map;
+                      if (i < 0 || i >= m.src.length) throw new IOException("Нет страницы");
+                      if (m.h[i] < 0) return base.load(m.src[i], reqW, reqH);
+                      int w = sizes[m.src[i]][0];
+                      float scale = Math.min((float) reqW / w, (float) reqH / m.h[i]);
+                      int outW = Math.max(1, Math.round(w * scale));
+                      int outH = Math.max(1, Math.round(m.h[i] * scale));
+                      return base.loadRegion(m.src[i], m.top[i], m.h[i], outW, outH);
+                  }
+
+                  @Override public int[] size(int i) { return null; }
+
+                  @Override
+                  public Bitmap loadRegion(int i, int top, int h, int outW, int outH) throws IOException {
+                      throw new IOException("не поддерживается");
+                  }
+
+                  @Override public void close() { base.close(); }
+              }
+          }
+          EOF
+          mkdir -p "$(dirname "app/src/main/java/com/dualmanga/BottomScreen.java")"
+          cat > app/src/main/java/com/dualmanga/BottomScreen.java <<'EOF'
+          package com.dualmanga;
+
+          import android.app.Presentation;
+          import android.content.Context;
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.view.Display;
+          import android.view.KeyEvent;
+          import android.view.MotionEvent;
+          import android.view.WindowManager;
+          import android.view.View;
+          import android.widget.FrameLayout;
+          import android.widget.ImageView;
+
+          /** Нижний экран: обычная страница (image) или продолжение ленты (strip). */
+          final class BottomScreen extends Presentation {
+              private final ReaderActivity host;
+              ImageView image;
+              StripView strip;
+
+              BottomScreen(ReaderActivity host, Display display) {
+                  super(host, display);
+                  this.host = host;
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  Context ctx = getContext();
+                  FrameLayout box = new FrameLayout(ctx);
+                  box.setBackgroundColor(Color.BLACK);
+
+                  image = new ImageView(ctx);
+                  image.setBackgroundColor(Color.BLACK);
+                  image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                  image.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { host.next(); }
+                  });
+                  image.setOnLongClickListener(new View.OnLongClickListener() {
+                      @Override public boolean onLongClick(View v) { host.showMenu(); return true; }
+                  });
+
+                  strip = new StripView(ctx, host, 1);
+                  strip.setVisibility(View.GONE);
+                  strip.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { host.next(); }
+                  });
+                  strip.setOnLongClickListener(new View.OnLongClickListener() {
+                      @Override public boolean onLongClick(View v) { host.showMenu(); return true; }
+                  });
+
+                  box.addView(image, new FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                  box.addView(strip, new FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                  setContentView(box);
+                  getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  ReaderActivity.hideBars(getWindow());
+              }
+
+              void setBrightness(float v) {
+                  WindowManager.LayoutParams lp = getWindow().getAttributes();
+                  lp.screenBrightness = v;
+                  getWindow().setAttributes(lp);
+              }
+
+              void setRefreshRate(float hz) {
+                  WindowManager.LayoutParams lp = getWindow().getAttributes();
+                  lp.preferredRefreshRate = hz;
+                  getWindow().setAttributes(lp);
+              }
+
+              void setScaleType(ImageView.ScaleType t) {
+                  if (image != null) image.setScaleType(t);
+              }
+
+              void setStripMode(boolean on) {
+                  if (strip == null || image == null) return;
+                  strip.setVisibility(on ? View.VISIBLE : View.GONE);
+                  image.setVisibility(on ? View.GONE : View.VISIBLE);
+                  strip.invalidate();
+              }
+
+              @Override
+              public boolean dispatchKeyEvent(KeyEvent e) {
+                  return host.handleKey(e) || super.dispatchKeyEvent(e);
+              }
+
+              @Override
+              public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+                  return host.dispatchGenericMotionEvent(ev) || super.dispatchGenericMotionEvent(ev);
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/dualmanga/StripView.java <<'EOF'
+          package com.dualmanga;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.view.View;
+
+          /** Окно ленты: window 0 — верхний экран, window 1 — нижний (продолжение). */
+          final class StripView extends View {
+              private final ReaderActivity host;
+              private final int window;
+
+              StripView(Context ctx, ReaderActivity host, int window) {
+                  super(ctx);
+                  this.host = host;
+                  this.window = window;
+                  setBackgroundColor(Color.BLACK);
+              }
+
+              @Override
+              protected void onDraw(Canvas canvas) {
+                  super.onDraw(canvas);
+                  host.drawStrip(canvas, getWidth(), getHeight(), window);
+              }
+          }
+          EOF
+          mkdir -p "$(dirname "app/src/main/java/com/dualmanga/MainActivity.java")"
+          cat > app/src/main/java/com/dualmanga/MainActivity.java <<'EOF'
+          package com.dualmanga;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Context;
+          import android.content.DialogInterface;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.database.Cursor;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.Rect;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.SystemClock;
+          import android.provider.DocumentsContract;
+          import android.provider.OpenableColumns;
+          import android.text.InputType;
+          import android.util.LruCache;
+          import android.text.TextUtils;
+          import android.view.Gravity;
+          import android.view.InputDevice;
+          import android.view.KeyEvent;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.ImageView;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Set;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          import org.json.JSONArray;
+          import org.json.JSONException;
+          import org.json.JSONObject;
+
+          /** Главный экран: полка с обложками. Разделы по статусу, X — обложка/название/страницы, Y — поиск. */
+          public class MainActivity extends Activity {
+              private static final int REQ_FILE = 1;
+              private static final int REQ_FOLDER = 2;
+              private static final int REQ_LIBRARY = 3;
+              private static final int REQ_COVER = 4;
+              private static final int REQ_IMPORT = 5;
+              static final String PREFS = "dualmanga";
+
+              private static final String[] SECTION_NAMES = {"Прочитано", "Не дочитано", "Не открывал"};
+
+              private static final String HELP =
+                      "На полке: стрелки — выбор, A — открыть, X — обложка, название и страницы, Y — поиск\n\n"
+                      + "Управление в читалке\n"
+                      + "• A, R1, R2, ↓, →, громкость− — дальше\n"
+                      + "• L1, L2, ↑, ←, громкость+ — назад\n"
+                      + "• Тап по нижнему экрану — дальше, по верхнему — назад\n"
+                      + "• Y — режим: вертикально / книга-манга / книга-комикс / лента\n"
+                      + "• L3 (нажать левый стик) — ориентация: ландшафт / портрет / авто\n"
+                      + "• Лента: правый стик вверх/вниз — зум, левый стик вверх/вниз — прокрутка\n"
+                      + "• X — листать по 1 или по 2 страницы\n"
+                      + "• Start или долгое нажатие на экран — меню\n"
+                      + "• B — закрыть книгу\n\n"
+                      + "Режим «книга»: поверни Thor боком, и экраны встанут рядом, как разворот. "
+                      + "Для манги держи так, чтобы верхний экран был справа.\n\n"
+                      + "Главы по порядку: в Telegram у файлов нажми ⋮ → «Сохранить в загрузки». "
+                      + "Здесь нажми «Папка с главами» и выбери Download → Telegram. "
+                      + "Дочитал главу до конца — следующая откроется сама.\n\n"
+                      + "Новая папка: нажми «Новая папка с картинками», назови её и выбери картинки. "
+                      + "Они копируются в приложение, и папка появится на полке.\n\n"
+                      + "Поддерживается: PDF, CBZ, ZIP и папки с картинками (jpg, png, webp). "
+                      + "Место, где остановился, запоминается.";
+
+              /** Книга на полке. key — стабильный ключ (uri): по нему хранятся обложка, название и статус. */
+              static final class Item {
+                  final String key;
+                  final Uri uri;
+                  final String kind;
+                  final String name;
+                  final Uri tree;
+
+                  Item(String key, Uri uri, String kind, String name, Uri tree) {
+                      this.key = key;
+                      this.uri = uri;
+                      this.kind = kind;
+                      this.name = name;
+                      this.tree = tree;
+                  }
+              }
+
+              private final List<Item> all = new ArrayList<Item>();
+              private final List<Item> items = new ArrayList<Item>();
+              private final List<View> cards = new ArrayList<View>();
+              private final Set<String> thumbQueued = new HashSet<String>();
+              private final Handler main = new Handler(Looper.getMainLooper());
+              private final ExecutorService thumbs = Executors.newSingleThreadExecutor();
+
+              private LinearLayout gridBox;
+              private TextView libraryTitle;
+              private TextView queryLine;
+              private ScrollView scroll;
+              private String query = "";
+              private int focus;
+              private int cols = 3;
+              private int cardW;
+              private int loadSeq;
+              private String coverTargetKey;
+              private File importDir;
+              private long lastNavMs;
+              private float hatX, hatY;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  scroll = new ScrollView(this);
+                  scroll.setBackgroundColor(0xFF060A08);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  int pad = dp(24);
+                  root.setPadding(pad, pad, pad, pad);
+                  scroll.addView(root);
+
+                  root.addView(text("DUAL_MANGA", 28, true));
+                  root.addView(text("слой 01 // подключено · читалка на два экрана AYN Thor", 14, false));
+                  TextView motto = text("Present Day, Present Time.", 14, false);
+                  motto.setTextColor(0xFFFF5FA2);
+                  root.addView(motto);
+                  queryLine = text("", 14, false);
+                  queryLine.setTextColor(0xFFFF5FA2);
+                  root.addView(queryLine);
+                  root.addView(button("＋   Новая папка с картинками", new View.OnClickListener() { @Override public void onClick(View v) { newFolderDialog(); } }));
+                  root.addView(button("📄   Открыть файл (PDF, CBZ, ZIP)", new View.OnClickListener() { @Override public void onClick(View v) { pickFile(); } }));
+                  root.addView(button("📚   Выбрать папку с главами (любая папка телефона)", new View.OnClickListener() { @Override public void onClick(View v) { pickLibrary(); } }));
+                  libraryTitle = text("", 20, true);
+                  root.addView(libraryTitle);
+                  gridBox = new LinearLayout(this);
+                  gridBox.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(gridBox);
+                  root.addView(text(HELP, 14, false));
+                  setContentView(scroll);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  loadAll();
+              }
+
+              // ---------- полка ----------
+
+              private File shelfDir() {
+                  File d = new File(getFilesDir(), "shelf");
+                  d.mkdirs();
+                  return d;
+              }
+
+              /** Папки, которые пользователь создал в приложении. */
+              private List<Item> shelfItems() {
+                  List<Item> out = new ArrayList<Item>();
+                  File[] dirs = shelfDir().listFiles();
+                  if (dirs != null) {
+                      for (File d : dirs) {
+                          if (d.isDirectory()) {
+                              out.add(new Item(Uri.fromFile(d).toString(), Uri.fromFile(d), "local", d.getName(), null));
+                          }
+                      }
+                  }
+                  return out;
+              }
+
+              private List<Item> recentItems() {
+                  List<Item> out = new ArrayList<Item>();
+                  try {
+                      JSONArray arr = new JSONArray(prefs().getString("recent", "[]"));
+                      for (int i = 0; i < arr.length(); i++) {
+                          JSONObject o = arr.getJSONObject(i);
+                          String uri = o.getString("uri");
+                          out.add(new Item(uri, Uri.parse(uri), o.optString("kind", "file"), o.optString("title", "?"), null));
+                      }
+                  } catch (JSONException ignored) {
+                  }
+                  return out;
+              }
+
+              /** Собирает полку: свои папки и книги из папки с главами; если пусто — недавние. */
+              private void loadAll() {
+                  final int seq = ++loadSeq;
+                  final String lib = prefs().getString("library", null);
+                  final List<Item> shelf = shelfItems();
+                  if (lib == null) {
+                      libraryTitle.setVisibility(View.GONE);
+                      all.clear();
+                      all.addAll(shelf);
+                      if (shelf.isEmpty()) all.addAll(recentItems());
+                      applyFilter();
+                      return;
+                  }
+                  final Uri tree = Uri.parse(lib);
+                  libraryTitle.setVisibility(View.VISIBLE);
+                  libraryTitle.setText("📚 " + Sources.displayName(this, tree, "folder"));
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          final List<Sources.Entry> books = Sources.listBooks(getContentResolver(), tree);
+                          runOnUiThread(new Runnable() {
+                              @Override
+                              public void run() {
+                                  if (isDestroyed() || seq != loadSeq) return;
+                                  all.clear();
+                                  all.addAll(shelf);
+                                  for (Sources.Entry e : books) {
+                                      all.add(new Item(e.uri.toString(), e.uri, "file", e.name, tree));
+                                  }
+                                  applyFilter();
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              /** Поиск по названию и порядок разделов: прочитано, не дочитано, не открывал. */
+              private void applyFilter() {
+                  items.clear();
+                  String q = query.toLowerCase(Locale.ROOT);
+                  List<Item>[] groups = new List[3];
+                  for (int g = 0; g < 3; g++) groups[g] = new ArrayList<Item>();
+                  for (Item it : all) {
+                      // Скрытая книга убирается только с полки приложения; исходный файл не трогаем.
+                      if (isHiddenFromShelf(it.key)) continue;
+                      if (!q.isEmpty() && !titleOf(it).toLowerCase(Locale.ROOT).contains(q)) continue;
+                      groups[sectionOf(it)].add(it);
+                  }
+                  for (List<Item> g : groups) items.addAll(g);
+                  if (focus >= items.size()) focus = Math.max(0, items.size() - 1);
+                  queryLine.setText(query.isEmpty() ? "" : "Поиск: " + query + "  (" + items.size() + ")");
+                  renderGrid();
+              }
+
+              /** 0 — прочитано, 1 — не дочитано, 2 — не открывал. */
+              private int sectionOf(Item it) {
+                  String st = statusOf(this, it.key);
+                  if ("read".equals(st)) return 0;
+                  if ("reading".equals(st)) return 1;
+                  return 2;
+              }
+
+              private void renderGrid() {
+                  gridBox.removeAllViews();
+                  cards.clear();
+                  int screen = getResources().getDisplayMetrics().widthPixels;
+                  cols = Math.max(2, (screen - dp(48)) / dp(150));
+                  cardW = (screen - dp(48)) / cols - dp(8);
+                  if (items.isEmpty()) {
+                      gridBox.addView(text(query.isEmpty()
+                              ? "Полка пуста. Нажми «Новая папка с картинками» или выбери папку с главами."
+                              : "Ничего не найдено по «" + query + "»", 14, false));
+                      return;
+                  }
+                  int[] counts = new int[3];
+                  for (Item it : items) counts[sectionOf(it)]++;
+                  int lastSec = -1;
+                  LinearLayout row = null;
+                  int inRow = 0;
+                  for (int i = 0; i < items.size(); i++) {
+                      Item it = items.get(i);
+                      int sec = sectionOf(it);
+                      if (sec != lastSec) {
+                          gridBox.addView(text(SECTION_NAMES[sec] + "  (" + counts[sec] + ")", 16, true));
+                          lastSec = sec;
+                          row = null;
+                          inRow = 0;
+                      }
+                      if (row == null || inRow == cols) {
+                          row = new LinearLayout(this);
+                          row.setOrientation(LinearLayout.HORIZONTAL);
+                          gridBox.addView(row);
+                          inRow = 0;
+                      }
+                      View card = card(it, i);
+                      row.addView(card);
+                      cards.add(card);
+                      inRow++;
+                  }
+                  updateFocus();
+              }
+
+              private View card(final Item it, final int index) {
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(4), dp(4), dp(4), dp(4));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW + dp(8), ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+                  card.setLayoutParams(lp);
+
+                  ImageView cover = new ImageView(this);
+                  cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                  cover.setBackgroundColor(0xFF0C1712);
+                  bindCover(cover, it);
+                  card.addView(cover, new LinearLayout.LayoutParams(cardW, (int) (cardW * 1.45f)));
+
+                  TextView title = new TextView(this);
+                  title.setText(titleOf(it));
+                  title.setTextColor(0xFFD8FFE6);
+                  title.setTypeface(Typeface.MONOSPACE);
+                  title.setTextSize(13);
+                  title.setGravity(Gravity.CENTER_HORIZONTAL);
+                  title.setMaxLines(2);
+                  title.setEllipsize(TextUtils.TruncateAt.END);
+                  card.addView(title, new LinearLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  card.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          focus = index;
+                          updateFocus();
+                          openItem(it);
+                      }
+                  });
+                  card.setOnLongClickListener(new View.OnLongClickListener() {
+                      @Override public boolean onLongClick(View v) {
+                          focus = index;
+                          updateFocus();
+                          editItem(it);
+                          return true;
+                      }
+                  });
+                  return card;
+              }
+
+              private void updateFocus() {
+                  for (int i = 0; i < cards.size(); i++) {
+                      GradientDrawable box = new GradientDrawable();
+                      box.setColor(0xFF0C1712);
+                      boolean sel = i == focus;
+                      box.setStroke(dp(sel ? 3 : 1), sel ? 0xFFFF5FA2 : 0xFF2F6B4C);
+                      box.setCornerRadius(dp(3));
+                      cards.get(i).setBackground(box);
+                  }
+                  if (focus < cards.size()) {
+                      View v = cards.get(focus);
+                      v.requestRectangleOnScreen(new Rect(0, 0, v.getWidth(), v.getHeight()), false);
+                  }
+              }
+
+              private void move(int dx, int dy) {
+                  if (items.isEmpty()) return;
+                  int nf = focus + dx + dy * cols;
+                  if (nf < 0) nf = 0;
+                  if (nf >= items.size()) nf = items.size() - 1;
+                  if (nf != focus) {
+                      focus = nf;
+                      updateFocus();
+                  }
+              }
+
+              private void openFocused() {
+                  if (focus < items.size()) openItem(items.get(focus));
+              }
+
+              private void openItem(Item it) {
+                  Intent i = new Intent(this, ReaderActivity.class);
+                  i.putExtra("uri", it.uri.toString());
+                  i.putExtra("kind", it.kind);
+                  if (it.tree != null) i.putExtra("tree", it.tree.toString());
+                  startActivity(i);
+              }
+
+              // ---------- обложки, названия, статусы ----------
+
+              private String titleOf(Item it) {
+                  String t = metaGet(it.key).optString("title", "");
+                  return t.isEmpty() ? it.name : t;
+              }
+
+              private File coverDir() {
+                  File d = new File(getFilesDir(), "covers");
+                  d.mkdirs();
+                  return d;
+              }
+
+              private String autoName(String key) {
+                  return "auto_" + Integer.toHexString(key.hashCode()) + ".jpg";
+              }
+
+              private void bindCover(ImageView iv, Item it) {
+                  String custom = metaGet(it.key).optString("cover", "");
+                  File f = new File(coverDir(), custom.isEmpty() ? autoName(it.key) : custom);
+                  if (f.exists()) {
+                      Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath());
+                      if (b != null) {
+                          iv.setImageBitmap(b);
+                          return;
+                      }
+                  }
+                  iv.setImageDrawable(null);
+                  queueThumb(it);
+              }
+
+              /** Автообложка — первая страница книги, в фоне. */
+              private void queueThumb(final Item it) {
+                  final File f = new File(coverDir(), autoName(it.key));
+                  if (f.exists() || !thumbQueued.add(it.key)) return;
+                  thumbs.execute(new Runnable() {
+                      @Override public void run() {
+                          try {
+                              Sources.PageSource ps = Sources.open(MainActivity.this, it.uri, it.kind);
+                              Bitmap b = ps.load(0, 360, 510);
+                              ps.close();
+                              if (b != null) saveJpeg(b, f);
+                          } catch (Throwable ignored) {
+                          }
+                          main.post(new Runnable() {
+                              @Override public void run() {
+                                  if (!isDestroyed()) renderGrid();
+                              }
+                          });
+                      }
+                  });
+              }
+
+              private void saveJpeg(Bitmap b, File f) throws IOException {
+                  FileOutputStream out = new FileOutputStream(f);
+                  try {
+                      b.compress(Bitmap.CompressFormat.JPEG, 90, out);
+                  } finally {
+                      out.close();
+                  }
+              }
+
+              private Bitmap decodeUriScaled(Uri u) throws IOException {
+                  BitmapFactory.Options o = new BitmapFactory.Options();
+                  o.inJustDecodeBounds = true;
+                  InputStream in = getContentResolver().openInputStream(u);
+                  if (in == null) throw new IOException("нет файла");
+                  BitmapFactory.decodeStream(in, null, o);
+                  in.close();
+                  int s = 1;
+                  while (o.outWidth / s > 1200 || o.outHeight / s > 1800) s *= 2;
+                  BitmapFactory.Options o2 = new BitmapFactory.Options();
+                  o2.inSampleSize = s;
+                  in = getContentResolver().openInputStream(u);
+                  Bitmap b = BitmapFactory.decodeStream(in, null, o2);
+                  in.close();
+                  if (b == null) throw new IOException("не картинка");
+                  float k = Math.min(1f, Math.min(480f / b.getWidth(), 700f / b.getHeight()));
+                  if (k < 1f) {
+                      return Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * k), Math.round(b.getHeight() * k), true);
+                  }
+                  return b;
+              }
+
+              private void editItem(final Item it) {
+                  final boolean local = "local".equals(it.kind);
+                  List<String> labels = new ArrayList<String>();
+                  labels.add("Выбрать обложку (фото)");
+                  labels.add("Изменить название");
+                  labels.add("Вернуть автообложку");
+                  if (local) {
+                      labels.add("Добавить картинки в папку");
+                      labels.add("Страницы: просмотр и удаление");
+                      labels.add("Удалить папку");
+                  } else {
+                      // Для внешних PDF/CBZ/ZIP — убрать только карточку с полки.
+                      labels.add("Убрать с полки (файл сохранить)");
+                  }
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle(titleOf(it))
+                          .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int which) {
+                                  if (which == 0) pickCover(it);
+                                  else if (which == 1) renameItem(it);
+                                  else if (which == 2) {
+                                      metaPut(it.key, "cover", null);
+                                      renderGrid();
+                                  } else if (local && which == 3) {
+                                      importDir = new File(it.uri.getPath());
+                                      pickImages();
+                                  } else if (local && which == 4) {
+                                      showPages(it);
+                                  } else if (local && which == 5) {
+                                      deleteShelf(it);
+                                  } else if (!local && which == 3) {
+                                      hideExternalItem(it);
+                                  }
+                              }
+                          })
+                          .setNegativeButton("Закрыть", null)
+                          .show();
+              }
+
+              private void pickCover(Item it) {
+                  coverTargetKey = it.key;
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType("image/*");
+                  startActivityForResult(i, REQ_COVER);
+              }
+
+              private void renameItem(final Item it) {
+                  final EditText et = new EditText(this);
+                  et.setText(titleOf(it));
+                  et.setSingleLine(true);
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Название")
+                          .setView(et)
+                          .setPositiveButton("Сохранить", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  String t = et.getText().toString().trim();
+                                  metaPut(it.key, "title", t.isEmpty() ? null : t);
+                                  renderGrid();
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              /** Новая папка в приложении: название, потом выбор картинок. */
+              private void newFolderDialog() {
+                  final EditText et = new EditText(this);
+                  et.setSingleLine(true);
+                  et.setHint("название");
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Новая папка")
+                          .setView(et)
+                          .setPositiveButton("Дальше", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  String name = et.getText().toString().trim();
+                                  File dir = new File(shelfDir(), "b" + System.currentTimeMillis());
+                                  dir.mkdirs();
+                                  metaPut(Uri.fromFile(dir).toString(), "title", name.isEmpty() ? dir.getName() : name);
+                                  importDir = dir;
+                                  pickImages();
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              /** Картинки или книгу (PDF/CBZ/ZIP) для папки полки. */
+              private void pickImages() {
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType("*/*");
+                  i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                          "image/*", "application/pdf", "application/zip",
+                          "application/x-cbz", "application/vnd.comicbook+zip"});
+                  i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                  startActivityForResult(i, REQ_IMPORT);
+              }
+
+              /** Копирует выбранные картинки в папку приложения, в порядке выбора. */
+              private void importPicked(Intent data) {
+                  final List<Uri> uris = new ArrayList<Uri>();
+                  if (data.getClipData() != null) {
+                      for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                          uris.add(data.getClipData().getItemAt(i).getUri());
+                      }
+                  } else if (data.getData() != null) {
+                      uris.add(data.getData());
+                  }
+                  final File dir = importDir;
+                  if (dir == null) return;
+                  if (uris.isEmpty()) {
+                      Toast.makeText(this, "Картинки не выбраны", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          int copied = 0;
+                          String lastError = "";
+                          for (Uri u : uris) {
+                              try {
+                                  String name = displayNameOf(u);
+                                  String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT) : ".jpg";
+                                  File f = new File(dir, nextName(dir, ext));
+                                  InputStream in = getContentResolver().openInputStream(u);
+                                  if (in == null) {
+                                      lastError = "файл не открылся";
+                                      continue;
+                                  }
+                                  FileOutputStream out = new FileOutputStream(f);
+                                  try {
+                                      byte[] buf = new byte[65536];
+                                      int r;
+                                      while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+                                  } finally {
+                                      out.close();
+                                      in.close();
+                                  }
+                                  copied++;
+                              } catch (Exception e) {
+                                  lastError = e.toString();
+                              }
+                          }
+                          final int n = copied;
+                          final int total = uris.size();
+                          final String err = lastError;
+                          main.post(new Runnable() {
+                              @Override public void run() {
+                                  String msg = "Скопировано " + n + " из " + total;
+                                  if (n == 0 && !err.isEmpty()) msg += ": " + err;
+                                  Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                                  if (!isDestroyed()) loadAll();
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              /** Удаляет папку, которую сделали в приложении: картинки, обложку, название и статус. */
+              private void deleteShelf(final Item it) {
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Удалить папку «" + titleOf(it) + "»?")
+                          .setMessage("Картинки внутри приложения удалятся. Файлы в телефоне не трогаются.")
+                          .setPositiveButton("Удалить", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  String cover = metaGet(it.key).optString("cover", "");
+                                  if (!cover.isEmpty()) new File(coverDir(), cover).delete();
+                                  new File(coverDir(), autoName(it.key)).delete();
+                                  deleteTree(new File(it.uri.getPath()));
+                                  metaRemoveKey(it.key);
+                                  removeStatus(MainActivity.this, it.key);
+                                  thumbQueued.remove(it.key);
+                                  focus = 0;
+                                  loadAll();
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              /** Убирает внешнюю книгу из интерфейса, не удаляя оригинал из Download/Telegram/другой папки. */
+              private void hideExternalItem(final Item it) {
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Убрать «" + titleOf(it) + "» с полки?")
+                          .setMessage("Книга исчезнет только из Dual Manga. Исходный PDF/CBZ/ZIP останется в своей папке на устройстве.")
+                          .setPositiveButton("Убрать с полки", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  try {
+                                      JSONArray hidden = new JSONArray(prefs().getString("hidden_shelf_items", "[]"));
+                                      boolean exists = false;
+                                      for (int i = 0; i < hidden.length(); i++) {
+                                          if (it.key.equals(hidden.optString(i))) { exists = true; break; }
+                                      }
+                                      if (!exists) hidden.put(it.key);
+                                      prefs().edit().putString("hidden_shelf_items", hidden.toString()).apply();
+                                      metaRemoveKey(it.key);
+                                      removeStatus(MainActivity.this, it.key);
+                                      new File(coverDir(), autoName(it.key)).delete();
+                                      thumbQueued.remove(it.key);
+                                      focus = 0;
+                                      loadAll();
+                                      Toast.makeText(MainActivity.this, "Убрано с полки. Файл сохранён.", Toast.LENGTH_LONG).show();
+                                  } catch (Exception e) {
+                                      Toast.makeText(MainActivity.this, "Не удалось убрать книгу с полки", Toast.LENGTH_SHORT).show();
+                                  }
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              private boolean isHiddenFromShelf(String key) {
+                  try {
+                      JSONArray hidden = new JSONArray(prefs().getString("hidden_shelf_items", "[]"));
+                      for (int i = 0; i < hidden.length(); i++) {
+                          if (key.equals(hidden.optString(i))) return true;
+                      }
+                  } catch (JSONException ignored) {
+                  }
+                  return false;
+              }
+
+              private void unhideFromShelf(String key) {
+                  try {
+                      JSONArray old = new JSONArray(prefs().getString("hidden_shelf_items", "[]"));
+                      JSONArray keep = new JSONArray();
+                      for (int i = 0; i < old.length(); i++) {
+                          String value = old.optString(i);
+                          if (!key.equals(value)) keep.put(value);
+                      }
+                      prefs().edit().putString("hidden_shelf_items", keep.toString()).apply();
+                  } catch (JSONException ignored) {
+                  }
+              }
+
+              private void deleteTree(File f) {
+                  File[] kids = f.listFiles();
+                  if (kids != null) {
+                      for (File k : kids) deleteTree(k);
+                  }
+                  f.delete();
+              }
+
+              private void metaRemoveKey(String key) {
+                  JSONObject all = metaAll();
+                  all.remove(key);
+                  prefs().edit().putString("meta", all.toString()).apply();
+              }
+
+              static void removeStatus(Context c, String key) {
+                  SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  try {
+                      JSONObject m = new JSONObject(p.getString("status", "{}"));
+                      m.remove(key);
+                      p.edit().putString("status", m.toString()).apply();
+                  } catch (JSONException ignored) {
+                  }
+              }
+
+              private String displayNameOf(Uri u) {
+                  try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                      if (c != null && c.moveToFirst()) {
+                          String n = c.getString(0);
+                          if (n != null) return n;
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  return "page.jpg";
+              }
+
+              private void searchDialog() {
+                  final EditText et = new EditText(this);
+                  et.setText(query);
+                  et.setHint("название");
+                  et.setInputType(InputType.TYPE_CLASS_TEXT);
+                  et.setSingleLine(true);
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Поиск по названию")
+                          .setView(et)
+                          .setPositiveButton("Найти", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  query = et.getText().toString().trim();
+                                  focus = 0;
+                                  applyFilter();
+                              }
+                          })
+                          .setNeutralButton("Сбросить", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  query = "";
+                                  focus = 0;
+                                  applyFilter();
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              private JSONObject metaAll() {
+                  try {
+                      return new JSONObject(prefs().getString("meta", "{}"));
+                  } catch (JSONException e) {
+                      return new JSONObject();
+                  }
+              }
+
+              private JSONObject metaGet(String key) {
+                  JSONObject o = metaAll().optJSONObject(key);
+                  return o != null ? o : new JSONObject();
+              }
+
+              /** value == null — удалить поле. */
+              private void metaPut(String key, String field, String value) {
+                  try {
+                      JSONObject all = metaAll();
+                      JSONObject o = all.optJSONObject(key);
+                      if (o == null) o = new JSONObject();
+                      if (value == null) o.remove(field);
+                      else o.put(field, value);
+                      all.put(key, o);
+                      prefs().edit().putString("meta", all.toString()).apply();
+                  } catch (JSONException ignored) {
+                  }
+              }
+
+              /** Статус книги для читалки и полки: "read", "reading" или пусто (не открывал). */
+              static String statusOf(Context c, String key) {
+                  try {
+                      JSONObject m = new JSONObject(c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("status", "{}"));
+                      return m.optString(key, "");
+                  } catch (JSONException e) {
+                      return "";
+                  }
+              }
+
+              static void setStatus(Context c, String key, String status) {
+                  SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  try {
+                      JSONObject m = new JSONObject(p.getString("status", "{}"));
+                      m.put(key, status);
+                      p.edit().putString("status", m.toString()).apply();
+                  } catch (JSONException ignored) {
+                  }
+              }
+
+              // ---------- управление ----------
+
+              @Override
+              public boolean dispatchKeyEvent(KeyEvent e) {
+                  if (e.getAction() != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(e);
+                  if (inPages) return pagesKey(e);
+                  switch (e.getKeyCode()) {
+                      case KeyEvent.KEYCODE_DPAD_LEFT:
+                          navDpad(-1, 0);
+                          return true;
+                      case KeyEvent.KEYCODE_DPAD_RIGHT:
+                          navDpad(1, 0);
+                          return true;
+                      case KeyEvent.KEYCODE_DPAD_UP:
+                          navDpad(0, -1);
+                          return true;
+                      case KeyEvent.KEYCODE_DPAD_DOWN:
+                          navDpad(0, 1);
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_A:
+                      case KeyEvent.KEYCODE_DPAD_CENTER:
+                      case KeyEvent.KEYCODE_ENTER:
+                          if (e.getRepeatCount() == 0) openFocused();
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_X:
+                          if (e.getRepeatCount() == 0 && focus < items.size()) editItem(items.get(focus));
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_Y:
+                          if (e.getRepeatCount() == 0) searchDialog();
+                          return true;
+                      default:
+                          return super.dispatchKeyEvent(e);
+                  }
+              }
+
+              /** Крестовина: клавиши и hat-оси, один шаг на одно нажатие. */
+              private void navDpad(int dx, int dy) {
+                  long now = SystemClock.uptimeMillis();
+                  if (now - lastNavMs < 120) return;
+                  lastNavMs = now;
+                  if (inPages) movePages(dx, dy); else move(dx, dy);
+              }
+
+              @Override
+              public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+                  if (ev.getAction() != MotionEvent.ACTION_MOVE
+                          || (ev.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) {
+                      return super.dispatchGenericMotionEvent(ev);
+                  }
+                  float hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X);
+                  float hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y);
+                  if (hx != hatX) {
+                      hatX = hx;
+                      if (hx > 0.5f) navDpad(1, 0); else if (hx < -0.5f) navDpad(-1, 0);
+                  }
+                  if (hy != hatY) {
+                      hatY = hy;
+                      if (hy > 0.5f) navDpad(0, 1); else if (hy < -0.5f) navDpad(0, -1);
+                  }
+                  return true;
+              }
+
+              // ---------- страницы папки: просмотр и удаление ----------
+
+              private boolean inPages;
+              private Item pagesItem;
+              private final List<File> pageFiles = new ArrayList<File>();
+              private final Set<Integer> selected = new HashSet<Integer>();
+              private final List<View> pageCells = new ArrayList<View>();
+              private LinearLayout pagesRoot;
+              private LinearLayout pagesGrid;
+              private TextView pagesTitle;
+              private int pFocus;
+              private int pCols = 4;
+              private int pCellW;
+              private LruCache<String, Bitmap> thumbCache;
+              private final ExecutorService thumbPool = Executors.newFixedThreadPool(2);
+
+              /** Картинки папки по имени, без книг. */
+              private List<File> imageFilesOf(File dir) {
+                  List<File> out = new ArrayList<File>();
+                  File[] fs = dir.listFiles();
+                  if (fs != null) {
+                      for (File f : fs) {
+                          if (f.isFile() && Sources.isImage(f.getName())) out.add(f);
+                      }
+                  }
+                  Collections.sort(out, new Comparator<File>() {
+                      @Override public int compare(File a, File b) {
+                          return Sources.naturalCompare(a.getName(), b.getName());
+                      }
+                  });
+                  return out;
+              }
+
+              /** Имя файла, которого ещё нет в папке (чтобы не перезаписать страницы). */
+              private String nextName(File dir, String ext) {
+                  int n = dir.list() == null ? 0 : dir.list().length;
+                  String name;
+                  do {
+                      name = String.format(Locale.ROOT, "%05d%s", n, ext);
+                      n++;
+                  } while (new File(dir, name).exists());
+                  return name;
+              }
+
+              private void showPages(Item it) {
+                  List<File> files = imageFilesOf(new File(it.uri.getPath()));
+                  if (files.isEmpty()) {
+                      Toast.makeText(this, "В этой папке нет картинок (это книга или пустая папка)", Toast.LENGTH_LONG).show();
+                      return;
+                  }
+                  if (thumbCache == null) {
+                      int kb = (int) (Runtime.getRuntime().maxMemory() / 1024 / 8);
+                      thumbCache = new LruCache<String, Bitmap>(kb) {
+                          @Override protected int sizeOf(String k, Bitmap b) {
+                              return b.getByteCount() / 1024;
+                          }
+                      };
+                  }
+                  pagesItem = it;
+                  pageFiles.clear();
+                  pageFiles.addAll(files);
+                  selected.clear();
+                  pFocus = 0;
+                  inPages = true;
+
+                  pagesRoot = new LinearLayout(this);
+                  pagesRoot.setOrientation(LinearLayout.VERTICAL);
+                  pagesRoot.setBackgroundColor(0xFF060A08);
+                  int pad = dp(12);
+                  pagesRoot.setPadding(pad, pad, pad, pad);
+                  pagesTitle = text("", 16, true);
+                  pagesRoot.addView(pagesTitle);
+                  pagesRoot.addView(text("A — выбрать · X — удалить выбранные · Y — все / снять · B — назад", 12, false));
+                  ScrollView sv = new ScrollView(this);
+                  pagesGrid = new LinearLayout(this);
+                  pagesGrid.setOrientation(LinearLayout.VERTICAL);
+                  sv.addView(pagesGrid);
+                  pagesRoot.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                  setContentView(pagesRoot);
+                  renderPages();
+              }
+
+              private void renderPages() {
+                  pagesGrid.removeAllViews();
+                  pageCells.clear();
+                  int screen = getResources().getDisplayMetrics().widthPixels;
+                  pCols = Math.max(3, (screen - dp(24)) / dp(130));
+                  pCellW = (screen - dp(24)) / pCols - dp(8);
+                  LinearLayout row = null;
+                  for (int i = 0; i < pageFiles.size(); i++) {
+                      if (i % pCols == 0) {
+                          row = new LinearLayout(this);
+                          row.setOrientation(LinearLayout.HORIZONTAL);
+                          pagesGrid.addView(row);
+                      }
+                      View cell = pageCell(i);
+                      row.addView(cell);
+                      pageCells.add(cell);
+                  }
+                  updatePageSelection();
+              }
+
+              private View pageCell(final int i) {
+                  final File f = pageFiles.get(i);
+                  FrameLayout cell = new FrameLayout(this);
+                  cell.setPadding(dp(3), dp(3), dp(3), dp(3));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(pCellW, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+                  cell.setLayoutParams(lp);
+
+                  ImageView iv = new ImageView(this);
+                  iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                  iv.setBackgroundColor(0xFF0C1712);
+                  iv.setTag(f.getPath());
+                  cell.addView(iv, new FrameLayout.LayoutParams(pCellW - dp(6), (int) ((pCellW - dp(6)) * 1.45f)));
+                  loadThumb(iv, f.getPath());
+
+                  TextView num = new TextView(this);
+                  num.setText(String.format(Locale.ROOT, "%03d", i + 1));
+                  num.setTextColor(0xFFD8FFE6);
+                  num.setTypeface(Typeface.MONOSPACE);
+                  num.setTextSize(12);
+                  num.setBackgroundColor(0x99040806);
+                  num.setPadding(dp(4), dp(2), dp(4), dp(2));
+                  cell.addView(num, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START));
+
+                  TextView check = new TextView(this);
+                  check.setText("✓");
+                  check.setTextSize(22);
+                  check.setTextColor(0xFFFF5FA2);
+                  check.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                  check.setVisibility(View.GONE);
+                  cell.addView(check, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
+                  cell.setTag(check);
+
+                  cell.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          togglePage(i);
+                      }
+                  });
+                  return cell;
+              }
+
+              /** Рамка: розовая — выбрана, зелёная — текущая. Галочка на выбранных. */
+              private void updatePageSelection() {
+                  for (int i = 0; i < pageCells.size(); i++) {
+                      View cell = pageCells.get(i);
+                      boolean sel = selected.contains(i);
+                      boolean foc = i == pFocus;
+                      GradientDrawable box = new GradientDrawable();
+                      box.setColor(0xFF060A08);
+                      box.setStroke(dp(sel || foc ? 3 : 0), sel ? 0xFFFF5FA2 : 0xFF5CFFA0);
+                      cell.setBackground(box);
+                      Object tag = cell.getTag();
+                      if (tag instanceof TextView) ((TextView) tag).setVisibility(sel ? View.VISIBLE : View.GONE);
+                  }
+                  pagesTitle.setText(titleOf(pagesItem) + "  ·  страниц: " + pageFiles.size() + "  ·  выбрано: " + selected.size());
+                  if (pFocus < pageCells.size()) {
+                      View v = pageCells.get(pFocus);
+                      v.requestRectangleOnScreen(new Rect(0, 0, v.getWidth(), v.getHeight()), false);
+                  }
+              }
+
+              private void loadThumb(final ImageView iv, final String path) {
+                  Bitmap cached = thumbCache.get(path);
+                  if (cached != null) {
+                      iv.setImageBitmap(cached);
+                      return;
+                  }
+                  thumbPool.execute(new Runnable() {
+                      @Override public void run() {
+                          final Bitmap b = makeThumb(path);
+                          if (b != null) thumbCache.put(path, b);
+                          main.post(new Runnable() {
+                              @Override public void run() {
+                                  if (b != null && path.equals(iv.getTag())) iv.setImageBitmap(b);
+                              }
+                          });
+                      }
+                  });
+              }
+
+              private Bitmap makeThumb(String path) {
+                  try {
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      o.inJustDecodeBounds = true;
+                      BitmapFactory.decodeFile(path, o);
+                      int s = 1;
+                      while (o.outWidth / s > 240 || o.outHeight / s > 340) s *= 2;
+                      BitmapFactory.Options o2 = new BitmapFactory.Options();
+                      o2.inSampleSize = s;
+                      return BitmapFactory.decodeFile(path, o2);
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              private void movePages(int dx, int dy) {
+                  if (pageFiles.isEmpty()) return;
+                  int nf = pFocus + dx + dy * pCols;
+                  if (nf < 0) nf = 0;
+                  if (nf >= pageFiles.size()) nf = pageFiles.size() - 1;
+                  if (nf != pFocus) {
+                      pFocus = nf;
+                      updatePageSelection();
+                  }
+              }
+
+              private void togglePage(int i) {
+                  if (selected.contains(i)) selected.remove(i);
+                  else selected.add(i);
+                  pFocus = i;
+                  updatePageSelection();
+              }
+
+              private void toggleAll() {
+                  if (selected.size() == pageFiles.size()) {
+                      selected.clear();
+                  } else {
+                      for (int i = 0; i < pageFiles.size(); i++) selected.add(i);
+                  }
+                  updatePageSelection();
+              }
+
+              private boolean pagesKey(KeyEvent e) {
+                  switch (e.getKeyCode()) {
+                      case KeyEvent.KEYCODE_DPAD_LEFT:
+                          navDpad(-1, 0);
+                          return true;
+                      case KeyEvent.KEYCODE_DPAD_RIGHT:
+                          navDpad(1, 0);
+                          return true;
+                      case KeyEvent.KEYCODE_DPAD_UP:
+                          navDpad(0, -1);
+                          return true;
+                      case KeyEvent.KEYCODE_DPAD_DOWN:
+                          navDpad(0, 1);
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_A:
+                      case KeyEvent.KEYCODE_DPAD_CENTER:
+                      case KeyEvent.KEYCODE_ENTER:
+                          if (e.getRepeatCount() == 0) togglePage(pFocus);
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_X:
+                          if (e.getRepeatCount() == 0) deleteSelected();
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_Y:
+                          if (e.getRepeatCount() == 0) toggleAll();
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_B:
+                      case KeyEvent.KEYCODE_BACK:
+                          if (e.getRepeatCount() == 0) showShelf();
+                          return true;
+                      default:
+                          return super.dispatchKeyEvent(e);
+                  }
+              }
+
+              /** Удаляет выбранные страницы (если ничего не выбрано — текущую). */
+              private void deleteSelected() {
+                  final List<Integer> idx = new ArrayList<Integer>(selected);
+                  if (idx.isEmpty() && pFocus < pageFiles.size()) idx.add(pFocus);
+                  if (idx.isEmpty()) return;
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Удалить страниц: " + idx.size() + "?")
+                          .setMessage("Картинки удалятся из приложения. Файлы в телефоне не трогаются.")
+                          .setPositiveButton("Удалить", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  int removed = 0;
+                                  for (int i : idx) {
+                                      File f = pageFiles.get(i);
+                                      if (f.delete()) removed++;
+                                      thumbCache.remove(f.getPath());
+                                  }
+                                  new File(coverDir(), autoName(pagesItem.key)).delete();
+                                  thumbQueued.remove(pagesItem.key);
+                                  pageFiles.clear();
+                                  pageFiles.addAll(imageFilesOf(new File(pagesItem.uri.getPath())));
+                                  selected.clear();
+                                  if (pFocus >= pageFiles.size()) pFocus = Math.max(0, pageFiles.size() - 1);
+                                  renderPages();
+                                  Toast.makeText(MainActivity.this, "Удалено: " + removed, Toast.LENGTH_SHORT).show();
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              private void showShelf() {
+                  inPages = false;
+                  pagesRoot = null;
+                  setContentView(scroll);
+                  loadAll();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (inPages) showShelf();
+                  else super.onBackPressed();
+              }
+
+              // ---------- выбор файлов ----------
+
+              private void pickFile() {
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType("*/*");
+                  startActivityForResult(i, REQ_FILE);
+              }
+
+              private void pickLibrary() {
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                  i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                          DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:"));
+                  startActivityForResult(i, REQ_LIBRARY);
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  super.onActivityResult(req, res, data);
+                  if (res != RESULT_OK || data == null) return;
+                  if (req == REQ_IMPORT) {
+                      importPicked(data);
+                      return;
+                  }
+                  if (data.getData() == null) return;
+                  final Uri uri = data.getData();
+                  if (req == REQ_COVER) {
+                      setCoverFromPicked(uri);
+                      return;
+                  }
+                  try {
+                      getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                  } catch (Exception ignored) {
+                  }
+                  if (req == REQ_LIBRARY) {
+                      prefs().edit().putString("library", uri.toString()).apply();
+                      focus = 0;
+                      loadAll();
+                      return;
+                  }
+                  if (req == REQ_FILE || req == REQ_FOLDER) {
+                      unhideFromShelf(uri.toString());
+                      open(uri, req == REQ_FOLDER ? "folder" : "file");
+                  }
+              }
+
+              /** Сохраняем выбранную картинку как обложку книги (в фоне). */
+              private void setCoverFromPicked(final Uri uri) {
+                  final String key = coverTargetKey;
+                  if (key == null) return;
+                  thumbs.execute(new Runnable() {
+                      @Override public void run() {
+                          try {
+                              Bitmap b = decodeUriScaled(uri);
+                              String name = "cov_" + Integer.toHexString(key.hashCode()) + ".jpg";
+                              saveJpeg(b, new File(coverDir(), name));
+                              main.post(new Runnable() {
+                                  @Override public void run() {
+                                      metaPut(key, "cover", name);
+                                      renderGrid();
+                                  }
+                              });
+                          } catch (Throwable t) {
+                              main.post(new Runnable() {
+                                  @Override public void run() {
+                                      Toast.makeText(MainActivity.this, "Не удалось взять картинку", Toast.LENGTH_SHORT).show();
+                                  }
+                              });
+                          }
+                      }
+                  });
+              }
+
+              private void open(Uri uri, String kind) {
+                  Intent i = new Intent(this, ReaderActivity.class);
+                  i.putExtra("uri", uri.toString());
+                  i.putExtra("kind", kind);
+                  startActivity(i);
+              }
+
+              // ---------- для читалки ----------
+
+              static void addRecent(Context c, String uri, String kind, String title) {
+                  SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  try {
+                      JSONArray old = new JSONArray(p.getString("recent", "[]"));
+                      JSONArray now = new JSONArray();
+                      now.put(new JSONObject().put("uri", uri).put("kind", kind).put("title", title));
+                      for (int i = 0; i < old.length() && now.length() < 8; i++) {
+                          JSONObject o = old.getJSONObject(i);
+                          if (!uri.equals(o.optString("uri"))) now.put(o);
+                      }
+                      p.edit().putString("recent", now.toString()).apply();
+                  } catch (JSONException ignored) {
+                  }
+              }
+
+              private SharedPreferences prefs() {
+                  return getSharedPreferences(PREFS, MODE_PRIVATE);
+              }
+
+              // ---------- оформление ----------
+
+              private TextView text(String s, int sp, boolean bold) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(sp);
+                  t.setTextColor(bold ? 0xFF5CFFA0 : 0xFFA8E8C0);
+                  t.setTypeface(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp.topMargin = dp(bold ? 20 : 8);
+                  t.setLayoutParams(lp);
+                  return t;
+              }
+
+              private Button button(String label, View.OnClickListener l) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextSize(16);
+                  b.setTextColor(0xFFD8FFE6);
+                  b.setTypeface(Typeface.MONOSPACE);
+                  GradientDrawable box = new GradientDrawable();
+                  box.setColor(0xFF0C1712);
+                  box.setStroke(dp(1), 0xFF2F6B4C);
+                  box.setCornerRadius(dp(3));
+                  b.setBackground(box);
+                  b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                  b.setOnClickListener(l);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp.topMargin = dp(8);
+                  b.setLayoutParams(lp);
+                  return b;
+              }
+
+              private int dp(int v) {
+                  return Math.round(v * getResources().getDisplayMetrics().density);
+              }
+          }
+          EOF
+          mkdir -p "$(dirname "app/src/main/java/com/dualmanga/ReaderActivity.java")"
+          cat > app/src/main/java/com/dualmanga/ReaderActivity.java <<'EOF'
+          package com.dualmanga;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.DialogInterface;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.ActivityInfo;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.RectF;
+          import android.hardware.display.DisplayManager;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.SystemClock;
+          import android.text.InputType;
+          import android.util.LruCache;
+          import android.view.Display;
+          import android.view.Choreographer;
+          import android.view.GestureDetector;
+          import android.view.Gravity;
+          import android.view.InputDevice;
+          import android.view.KeyEvent;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.Window;
+          import android.view.WindowInsets;
+          import android.view.WindowInsetsController;
+          import android.view.WindowManager;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.ImageView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import java.util.ArrayList;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.concurrent.RejectedExecutionException;
+
+          /** Читалка: paged-режимы (страница N и N+1) и лента (непрерывно, зум и прокрутка). */
+          public class ReaderActivity extends Activity {
+              static final int MODE_VERTICAL = 0;
+              static final int MODE_MANGA = 1;
+              static final int MODE_COMIC = 2;
+              static final int MODE_STRIP = 3;
+              static final String[] MODE_NAMES = {
+                      "Вертикально (верх → низ)",
+                      "Книга: манга (справа налево)",
+                      "Книга: комикс (слева направо)",
+                      "Лента (правый стик — зум, левый — прокрутка)"
+              };
+
+              static final float ZOOM_MIN = 0.5f;
+              static final float ZOOM_MAX = 3f;
+              static final float DEAD = 0.15f;
+
+              private final Handler main = new Handler(Looper.getMainLooper());
+              private final ExecutorService exec = Executors.newSingleThreadExecutor();
+              private final Set<String> pending = new HashSet<String>();
+              private final RectF tmpRect = new RectF();
+              private LruCache<String, Bitmap> cache;
+              private SharedPreferences prefs;
+              private DisplayManager dm;
+
+              private FrameLayout root;
+              private ImageView topView;
+              private StripView stripTop;
+              private TextView info;
+              private TextView zoomLabel;
+              private BottomScreen bottom;
+
+              private Sources.PageSource rawSrc;   // сырые страницы (для ленты)
+              private Sources.SlicedSource src;    // страницы для paged-режимов
+              private double[] yU;                 // начало каждой страницы в единицах ширины, последний — общая высота
+              private Bitmap[] lastBmp;            // последняя готовая версия каждой страницы (показываем, пока декодируется новая)
+              private int[] pageW;                 // размеры страниц (для нарезки длинных страниц ленты)
+              private int[] pageH;
+              /** Высота куска ленты в пикселях вывода: длинные страницы режутся, чтобы не превышать лимит видеочипа. */
+              static final int TILE_PX = 1200;
+              private final java.util.HashMap<String, Bitmap> lastTile = new java.util.HashMap<String, Bitmap>();
+              private Uri uri;
+              private String kind = "file";
+              private String title = "";
+              private String posKey = "pos:none";
+              private boolean persisted;
+              private boolean started;
+              private boolean leaving;
+
+              // соседние главы в той же папке
+              private Uri treeUri;
+              private String startAt = "";
+              private List<Sources.Entry> siblings;
+              private int sibIndex = -1;
+
+              private int bookId;              // меняется при каждой открытой главе: отсекает результаты старых загрузок
+              private boolean stripErrorShown;
+              private int page;
+              private int mode;
+              private int step;
+              private volatile int generation;
+
+              // состояние ленты
+              private float zoom = 1f;
+              private double pos = 0;          // прокрутка в единицах ширины страницы (не зависит от зума)
+              private float rAxis;             // правый стик по вертикали: вверх = -1
+              private float lAxis;             // левый стик по вертикали: вниз = +1
+              private boolean loopRunning;
+              private boolean zoomShown;
+              private boolean wasMoving;
+              private long lastFrame;
+              private float hatX, hatY;        // последнее положение крестовины
+              private long lastDpadMs;         // защита от двойного шага (клавиша и hat-событие одновременно)
+
+              private final Runnable hideInfo = new Runnable() {
+                  @Override public void run() { info.setVisibility(View.GONE); }
+              };
+              private final Runnable hideZoom = new Runnable() {
+                  @Override public void run() { zoomLabel.setVisibility(View.GONE); }
+              };
+              static final int[] FPS_VALUES = {30, 60, 120};
+              static final String[] FPS_NAMES = {"30", "60", "120"};
+              static final String[] FILL_NAMES = {"вписать (с полями)", "заполнить (с обрезкой)", "растянуть"};
+              private final Choreographer.FrameCallback frameCb = new Choreographer.FrameCallback() {
+                  @Override public void doFrame(long frameTimeNanos) { onFrame(frameTimeNanos); }
+              };
+
+              private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+                  @Override public void onDisplayAdded(int id) { syncBottom(); }
+                  @Override public void onDisplayRemoved(int id) { syncBottom(); }
+                  @Override public void onDisplayChanged(int id) { syncBottom(); }
+              };
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  prefs = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+                  mode = prefs.getInt("mode", MODE_VERTICAL);
+                  step = prefs.getInt("step", 2);
+                  applyOrientation();
+                  int kb = (int) (Runtime.getRuntime().maxMemory() / 1024 / 4);
+                  cache = new LruCache<String, Bitmap>(kb) {
+                      @Override
+                      protected int sizeOf(String key, Bitmap b) {
+                          return b.getByteCount() / 1024;
+                      }
+                  };
+                  dm = getSystemService(DisplayManager.class);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+                  root = new FrameLayout(this);
+                  root.setBackgroundColor(Color.BLACK);
+                  topView = new ImageView(this);
+                  topView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                  root.addView(topView, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                  stripTop = new StripView(this, this, 0);
+                  stripTop.setVisibility(View.GONE);
+                  root.addView(stripTop, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                  stripTop.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                      @Override
+                      public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                          if (rawSrc != null && mode == MODE_STRIP && (r - l != or - ol || b - t != ob - ot)) {
+                              main.post(new Runnable() {
+                                  @Override public void run() { render(); }
+                              });
+                          }
+                      }
+                  });
+
+                  int p = dp(8);
+                  info = label(p);
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                          Gravity.BOTTOM | Gravity.END);
+                  lp.setMargins(p, p, p, p);
+                  root.addView(info, lp);
+
+                  zoomLabel = label(p);
+                  zoomLabel.setVisibility(View.GONE);
+                  FrameLayout.LayoutParams zl = new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                          Gravity.BOTTOM | Gravity.END);
+                  zl.setMargins(p, p, p, p + dp(44));
+                  root.addView(zoomLabel, zl);
+
+                  setContentView(root);
+                  hideBars(getWindow());
+                  applyBrightness();
+                  applyFps();
+                  applyFill();
+
+                  final GestureDetector gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+                      @Override
+                      public boolean onDown(MotionEvent e) {
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onSingleTapUp(MotionEvent e) {
+                          if (mode == MODE_STRIP) {
+                              stripStep(e.getY() < root.getHeight() / 2f ? -1 : 1);
+                          } else if (bottom != null) {
+                              prev();
+                          } else if (e.getX() < topView.getWidth() / 3f) {
+                              prev();
+                          } else {
+                              next();
+                          }
+                          return true;
+                      }
+
+                      @Override
+                      public void onLongPress(MotionEvent e) {
+                          showMenu();
+                      }
+                  });
+                  root.setOnTouchListener(new View.OnTouchListener() {
+                      @Override
+                      public boolean onTouch(View v, MotionEvent e) {
+                          return gd.onTouchEvent(e);
+                      }
+                  });
+                  root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                      @Override
+                      public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                          if (rawSrc != null && (r - l != or - ol || b - t != ob - ot)) {
+                              main.post(new Runnable() {
+                                  @Override public void run() { render(); }
+                              });
+                          }
+                      }
+                  });
+
+                  if (!resolveIntent(getIntent())) {
+                      finish();
+                      return;
+                  }
+
+                  showInfo("Открываю…", false);
+                  final Uri u = uri;
+                  final String k = kind;
+                  startOpen(u, k);
+              }
+
+              /** Фоновое открытие книги. bookId отсекает результаты предыдущей главы. */
+              private void startOpen(final Uri u, final String k) {
+                  final int id = ++bookId;
+                  final Uri tree = treeUri != null ? treeUri : libraryUri();
+                  submit(new Runnable() {
+                      @Override
+                      public void run() {
+                          try {
+                              Sources.PageSource raw = Sources.open(ReaderActivity.this, u, k);
+                              int n = raw.count();
+                              int[][] sz = new int[n][];
+                              for (int i = 0; i < n; i++) sz[i] = raw.size(i);
+                              Sources.SlicedSource s = new Sources.SlicedSource(raw);
+                              final String name = Sources.displayName(ReaderActivity.this, u, k);
+                              final List<Sources.Entry> sib = (tree != null && !"folder".equals(k))
+                                      ? Sources.listBooks(getContentResolver(), tree) : null;
+                              final Sources.PageSource fraw = raw;
+                              final Sources.SlicedSource fs = s;
+                              final int[][] fsz = sz;
+                              main.post(new Runnable() {
+                                  @Override public void run() {
+                                      if (id != bookId) {
+                                          fraw.close();
+                                          return;
+                                      }
+                                      onOpened(fraw, fs, fsz, name, sib, tree);
+                                  }
+                              });
+                          } catch (Throwable t) {
+                              final String msg = t.getMessage() != null ? t.getMessage() : t.toString();
+                              main.post(new Runnable() {
+                                  @Override public void run() {
+                                      if (id != bookId) return;
+                                      Toast.makeText(ReaderActivity.this, "Не удалось открыть: " + msg, Toast.LENGTH_LONG).show();
+                                      if (rawSrc == null) finish();
+                                  }
+                              });
+                          }
+                      }
+                  });
+              }
+
+              private TextView label(int p) {
+                  TextView t = new TextView(this);
+                  t.setTextColor(0xFF5CFFA0);
+                  t.setTypeface(android.graphics.Typeface.MONOSPACE);
+                  t.setTextSize(14);
+                  t.setBackgroundColor(0x66040806);
+                  t.setPadding(p * 2, p, p * 2, p);
+                  return t;
+              }
+
+              private boolean resolveIntent(Intent in) {
+                  String action = in.getAction();
+                  Uri u = null;
+                  if (Intent.ACTION_VIEW.equals(action)) {
+                      u = in.getData();
+                  } else if (Intent.ACTION_SEND.equals(action)) {
+                      u = in.getParcelableExtra(Intent.EXTRA_STREAM);
+                  } else {
+                      String s = in.getStringExtra("uri");
+                      if (s != null) u = Uri.parse(s);
+                      String k = in.getStringExtra("kind");
+                      if (k != null) kind = k;
+                      String t = in.getStringExtra("tree");
+                      if (t != null) treeUri = Uri.parse(t);
+                      String at = in.getStringExtra("startAt");
+                      if (at != null) startAt = at;
+                      persisted = true;
+                  }
+                  if (u == null) {
+                      Toast.makeText(this, "Нечего открывать", Toast.LENGTH_SHORT).show();
+                      return false;
+                  }
+                  uri = u;
+                  return true;
+              }
+
+              private Uri libraryUri() {
+                  String s = prefs.getString("library", null);
+                  return s != null ? Uri.parse(s) : null;
+              }
+
+              /** Ищем текущий файл среди глав той же серии. */
+              private void findSiblings(List<Sources.Entry> all, String name, Uri tree) {
+                  if (all == null || all.isEmpty()) return;
+                  Sources.Entry me = null;
+                  for (Sources.Entry e : all) {
+                      if (e.uri.equals(uri)) { me = e; break; }
+                  }
+                  if (me == null) {
+                      for (Sources.Entry e : all) {
+                          if (e.name.equals(name)) { me = e; break; }
+                      }
+                  }
+                  if (me == null) return;
+                  String key = Sources.seriesKey(me.name);
+                  List<Sources.Entry> same = new ArrayList<Sources.Entry>();
+                  for (Sources.Entry e : all) {
+                      if (Sources.seriesKey(e.name).equals(key)) same.add(e);
+                  }
+                  siblings = same;
+                  sibIndex = same.indexOf(me);
+                  treeUri = tree;
+              }
+
+              private void buildLayout(int[][] sz) {
+                  int n = sz.length;
+                  yU = new double[n + 1];
+                  lastBmp = new Bitmap[n];
+                  pageW = new int[n];
+                  pageH = new int[n];
+                  lastTile.clear();
+                  for (int i = 0; i < n; i++) {
+                      int[] q = sz[i];
+                      pageW[i] = (q != null && q[0] > 0) ? q[0] : 1000;
+                      pageH[i] = (q != null && q[1] > 0) ? q[1] : 1400;
+                  }
+                  for (int i = 0; i < n; i++) {
+                      int[] s = sz[i];
+                      double w = (s != null && s[0] > 0) ? s[0] : 1000.0;
+                      double h = (s != null && s[1] > 0) ? s[1] : 1400.0;
+                      yU[i + 1] = yU[i] + h / w;
+                  }
+              }
+
+              private void onOpened(Sources.PageSource raw, Sources.SlicedSource s, int[][] sz, String name,
+                                    List<Sources.Entry> sib, Uri tree) {
+                  if (isDestroyed()) {
+                      raw.close();
+                      return;
+                  }
+                  if (raw.count() == 0) {
+                      Toast.makeText(this, "Нет страниц", Toast.LENGTH_LONG).show();
+                      finish();
+                      return;
+                  }
+                  Sources.PageSource old = rawSrc;
+                  rawSrc = raw;
+                  src = s;
+                  title = name;
+                  stripErrorShown = false;
+                  cache.evictAll();
+                  if (old != null && old != raw) {
+                      final Sources.PageSource fold = old;
+                      submit(new Runnable() {
+                          @Override public void run() { fold.close(); }
+                      });
+                  }
+                  buildLayout(sz);
+                  posKey = persisted ? "pos:" + uri : "pos:name:" + name + ":" + raw.count();
+                  findSiblings(sib, name, tree);
+                  if (persisted) MainActivity.addRecent(this, uri.toString(), kind, name);
+                  if (persisted && !"read".equals(MainActivity.statusOf(this, uri.toString()))) {
+                      MainActivity.setStatus(this, uri.toString(), "reading");
+                  }
+                  syncBottom();
+                  zoom = clampZoom(prefs.getFloat("szoom:" + posKey, 1f));
+                  pos = prefs.getFloat("spos:" + posKey, 0f);
+                  if ("start".equals(startAt)) {
+                      page = 0;
+                      pos = 0;
+                  } else if ("end".equals(startAt)) {
+                      page = Math.max(0, src.count() - effectiveStep());
+                      pos = 1e12;
+                  } else {
+                      page = Math.max(0, Math.min(prefs.getInt(posKey, 0), src.count() - 1));
+                  }
+                  prefs.edit().putInt(posKey, page).apply();
+                  render();
+                  if (siblings != null && siblings.size() > 1) {
+                      showInfo(name + "  (глава " + (sibIndex + 1) + " из " + siblings.size() + " в папке)", true);
+                  }
+                  if (!prefs.getBoolean("hinted", false)) {
+                      prefs.edit().putBoolean("hinted", true).apply();
+                      Toast.makeText(this, "Долгое нажатие на экран или Start — меню", Toast.LENGTH_LONG).show();
+                  }
+              }
+
+              @Override
+              protected void onStart() {
+                  super.onStart();
+                  started = true;
+                  dm.registerDisplayListener(displayListener, main);
+                  syncBottom();
+              }
+
+              @Override
+              protected void onStop() {
+                  saveStripPos();
+                  started = false;
+                  dm.unregisterDisplayListener(displayListener);
+                  syncBottom();
+                  super.onStop();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  super.onDestroy();
+                  Choreographer.getInstance().removeFrameCallback(frameCb);
+                  main.removeCallbacksAndMessages(null);
+                  final Sources.PageSource s = rawSrc;
+                  rawSrc = null;
+                  src = null;
+                  if (s != null) {
+                      submit(new Runnable() {
+                          @Override public void run() { s.close(); }
+                      });
+                  }
+                  exec.shutdown();
+                  cache.evictAll();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) hideBars(getWindow());
+              }
+
+              // ---------- второй экран ----------
+
+              private Display findSecondDisplay() {
+                  Display mine = getDisplay();
+                  int myId = mine != null ? mine.getDisplayId() : Display.DEFAULT_DISPLAY;
+                  for (Display d : dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
+                      if (d.getDisplayId() != myId && d.getState() != Display.STATE_OFF) return d;
+                  }
+                  for (Display d : dm.getDisplays()) {
+                      if (d.getDisplayId() != myId && d.getState() != Display.STATE_OFF) return d;
+                  }
+                  return null;
+              }
+
+              private void syncBottom() {
+                  Display d = (rawSrc != null && started) ? findSecondDisplay() : null;
+                  boolean changed = false;
+                  if (bottom != null && (d == null || bottom.getDisplay().getDisplayId() != d.getDisplayId())) {
+                      BottomScreen b = bottom;
+                      bottom = null;
+                      changed = true;
+                      try { b.dismiss(); } catch (Exception ignored) { }
+                  }
+                  if (d != null && bottom == null) {
+                      try {
+                          BottomScreen b = new BottomScreen(this, d);
+                          b.show();
+                          b.setStripMode(mode == MODE_STRIP);
+                          b.setBrightness(BRIGHT_VALUES[brightIdx()]);
+                          b.setRefreshRate(fpsValue() >= 120 ? 120f : 60f);
+                          b.setScaleType(fillScale(fillIdx(false)));
+                          bottom = b;
+                          changed = true;
+                      } catch (Exception ignored) {
+                          // второго экрана нет или он недоступен — читаем на одном
+                      }
+                  }
+                  if (changed) render();
+              }
+
+              // ---------- отрисовка ----------
+
+              private int rotation() {
+                  // В портрете всегда вертикальное чтение, без поворота
+                  if (getResources().getConfiguration().orientation
+                          != android.content.res.Configuration.ORIENTATION_LANDSCAPE) return 0;
+                  if (mode == MODE_MANGA) return 270;
+                  if (mode == MODE_COMIC) return 90;
+                  return 0;
+              }
+
+              private int effectiveStep() {
+                  return bottom != null ? step : 1;
+              }
+
+              private String key(int idx, int w, int h, int rot) {
+                  return bookId + ":" + idx + ":" + w + "x" + h + ":" + rot;
+              }
+
+              private int pageCount() {
+                  if (rawSrc == null) return 0;
+                  return mode == MODE_STRIP ? rawSrc.count() : src.count();
+              }
+
+              private String positionText() {
+                  if (rawSrc == null) return "";
+                  if (mode == MODE_STRIP) return (pageAtPos(pos) + 1) + " / " + rawSrc.count();
+                  return (page + 1) + " / " + src.count();
+              }
+
+              void render() {
+                  if (rawSrc == null || src == null) return;
+                  if (mode == MODE_STRIP) {
+                      stripTop.setVisibility(View.VISIBLE);
+                      topView.setVisibility(View.GONE);
+                      if (bottom != null) bottom.setStripMode(true);
+                      if (stripH() > 0) pos = clamp(pos, 0, maxPos());
+                      invalidateStrip();
+                      return;
+                  }
+                  stripTop.setVisibility(View.GONE);
+                  topView.setVisibility(View.VISIBLE);
+                  if (bottom != null) bottom.setStripMode(false);
+                  applyFill();
+
+                  final int gen = ++generation;
+                  final int rot = rotation();
+                  int vw = topView.getWidth();
+                  int vh = topView.getHeight();
+                  if (vw > 0 && vh > 0) {
+                      float a = (rot % 180 != 0) ? (float) vw / vh : (float) vh / vw;
+                      int srcPage = src.srcPageOf(page);
+                      if (src.setAspect(a)) {
+                          cache.evictAll();
+                          page = src.firstVirtualOf(srcPage);
+                      }
+                  }
+                  int n = src.count();
+                  load(topView, page, gen, rot);
+                  if (bottom != null && bottom.image != null) load(bottom.image, page + 1, gen, rot);
+                  String text = (page + 1) + (bottom != null && page + 1 < n ? "–" + (page + 2) : "") + " / " + n;
+                  showInfo(text, true);
+                  prefetch(gen, rot);
+              }
+
+              private void load(final ImageView v, final int idx, final int gen, final int rot) {
+                  final Sources.PageSource s = src;
+                  if (s == null) return;
+                  if (idx < 0 || idx >= s.count()) {
+                      v.setImageDrawable(null);
+                      return;
+                  }
+                  final int w = v.getWidth();
+                  final int h = v.getHeight();
+                  if (w == 0 || h == 0) {
+                      v.post(new Runnable() {
+                          @Override public void run() {
+                              if (gen == generation) load(v, idx, gen, rot);
+                          }
+                      });
+                      return;
+                  }
+                  Bitmap cached = cache.get(key(idx, w, h, rot));
+                  if (cached != null) {
+                      v.setImageBitmap(cached);
+                      return;
+                  }
+                  submit(new Runnable() {
+                      @Override public void run() {
+                          if (gen != generation) return;
+                          final Bitmap b = fetch(s, idx, w, h, rot);
+                          main.post(new Runnable() {
+                              @Override public void run() {
+                                  if (gen != generation) return;
+                                  if (b != null) {
+                                      v.setImageBitmap(b);
+                                  } else {
+                                      v.setImageDrawable(null);
+                                      showInfo("Ошибка на странице " + (idx + 1), true);
+                                  }
+                              }
+                          });
+                      }
+                  });
+              }
+
+              /** Выполняется в фоновом потоке. */
+              private Bitmap fetch(Sources.PageSource s, int idx, int w, int h, int rot) {
+                  String k = key(idx, w, h, rot);
+                  Bitmap b = cache.get(k);
+                  if (b != null) return b;
+                  try {
+                      boolean swap = rot % 180 != 0;
+                      b = s.load(idx, swap ? h : w, swap ? w : h);
+                      b = Sources.rotate(b, rot);
+                      cache.put(k, b);
+                      return b;
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              private void prefetch(final int gen, final int rot) {
+                  final Sources.PageSource s = src;
+                  final int tw = topView.getWidth();
+                  final int th = topView.getHeight();
+                  ImageView bi = bottom != null ? bottom.image : null;
+                  final int bw = bi != null ? bi.getWidth() : 0;
+                  final int bh = bi != null ? bi.getHeight() : 0;
+                  int st = effectiveStep();
+                  int[] bases = {page + st};
+                  for (int b0 : bases) {
+                      final int base = b0;
+                      submit(new Runnable() {
+                          @Override public void run() {
+                              if (gen != generation) return;
+                              if (tw > 0 && th > 0 && base >= 0 && base < s.count()) fetch(s, base, tw, th, rot);
+                              if (bw > 0 && bh > 0 && base + 1 >= 0 && base + 1 < s.count()) fetch(s, base + 1, bw, bh, rot);
+                          }
+                      });
+                  }
+              }
+
+              private void submit(Runnable r) {
+                  try {
+                      exec.execute(r);
+                  } catch (RejectedExecutionException ignored) {
+                  }
+              }
+
+              private void showInfo(String text, boolean autoHide) {
+                  info.setText(text);
+                  info.setVisibility(View.VISIBLE);
+                  main.removeCallbacks(hideInfo);
+                  if (autoHide) main.postDelayed(hideInfo, 2000);
+              }
+
+              // ---------- лента ----------
+
+              private float stripW() {
+                  return stripTop != null ? stripTop.getWidth() : 0f;
+              }
+
+              private float stripH() {
+                  return stripTop != null ? stripTop.getHeight() : 0f;
+              }
+
+              /** Ширина страницы на экране в пикселях при текущем зуме. */
+              private float stripS() {
+                  return Math.max(1f, stripW() * zoom);
+              }
+
+              private double totalU() {
+                  return yU == null ? 0 : yU[yU.length - 1];
+              }
+
+              private double maxPos() {
+                  float S = stripS();
+                  return Math.max(0, totalU() - 2.0 * stripH() / S);
+              }
+
+              private int pageAtPos(double p) {
+                  if (yU == null) return 0;
+                  int n = yU.length - 1;
+                  for (int i = 0; i < n; i++) {
+                      if (p < yU[i + 1]) return i;
+                  }
+                  return Math.max(0, n - 1);
+              }
+
+              static double clamp(double v, double lo, double hi) {
+                  return v < lo ? lo : (v > hi ? hi : v);
+              }
+
+              static float clampZoom(float z) {
+                  return z < ZOOM_MIN ? ZOOM_MIN : (z > ZOOM_MAX ? ZOOM_MAX : z);
+              }
+
+              private int bucketFor(float S) {
+                  float W = stripW();
+                  float step = Math.max(32f, W * 0.25f);
+                  int q = Math.max(1, Math.round(S / step));
+                  int b = Math.round(q * step);
+                  int cap = (int) Math.max(64f, W * 2f);
+                  return Math.max(32, Math.min(b, cap));
+              }
+
+              /** Вызывается из StripView: window 0 — верхний экран, 1 — нижний. */
+              void drawStrip(Canvas c, int vw, int vh, int win) {
+                  if (rawSrc == null || yU == null || pageW == null) return;
+                  float W = stripW();
+                  float H = stripH();
+                  if (W <= 0 || H <= 0) return;
+                  float S = stripS();
+                  float top = (float) (pos * S) + (win == 0 ? 0 : H);
+                  float x0 = (vw - S) / 2f;
+                  // заполнение экрана в ленте: по ширине растягиваем на весь экран (высота задаётся зумом и прокруткой)
+                  boolean stretch = fillIdx(win == 0) != 0;
+                  float xl = stretch ? 0f : x0;
+                  float xr = stretch ? vw : x0 + S;
+                  int bucket = bucketFor(S);
+                  int n = yU.length - 1;
+                  for (int i = 0; i < n; i++) {
+                      float py = (float) (yU[i] * S);
+                      float pb = (float) (yU[i + 1] * S);
+                      if (pb <= top) continue;
+                      if (py >= top + vh) break;
+                      int w = pageW[i];
+                      int h = pageH[i];
+                      float srcTile = Math.max(1f, TILE_PX * (float) w / bucket);   // строк исходника в одном куске
+                      int tiles = (int) Math.ceil(h / srcTile);
+                      if (tiles <= 1) {
+                          tmpRect.set(xl, py - top, xr, pb - top);
+                          Bitmap b = pageBitmap(i, bucket);
+                          if (b != null) c.drawBitmap(b, null, tmpRect, null);
+                          continue;
+                      }
+                      float tileScreen = srcTile * S / w;                              // высота куска на экране
+                      for (int k = 0; k < tiles; k++) {
+                          float ty0 = py + k * tileScreen;
+                          float ty1 = Math.min(pb, ty0 + tileScreen);
+                          if (ty1 <= top) continue;
+                          if (ty0 >= top + vh) break;
+                          tmpRect.set(xl, ty0 - top, xr, ty1 - top);
+                          Bitmap b = tileBitmap(i, k, bucket, srcTile, w, h);
+                          if (b != null) c.drawBitmap(b, null, tmpRect, null);
+                      }
+                  }
+              }
+
+              /** Один кусок длинной страницы ленты. */
+              private Bitmap tileBitmap(final int i, final int k, final int bucket, final float srcTile, final int w, final int h) {
+                  final int bid = bookId;
+                  final String key = "t" + bid + ":" + i + ":" + k + "@" + bucket;
+                  Bitmap cached = cache.get(key);
+                  if (cached != null) return cached;
+                  Bitmap fallback = lastTile.get(i + ":" + k);
+                  synchronized (pending) {
+                      if (pending.contains(key)) return fallback;
+                      pending.add(key);
+                  }
+                  final Sources.PageSource s = rawSrc;
+                  if (s == null) {
+                      synchronized (pending) { pending.remove(key); }
+                      return fallback;
+                  }
+                  final int top = Math.round(k * srcTile);
+                  final int hs = Math.max(1, Math.min(Math.round(srcTile), h - top));
+                  final int outH = Math.max(1, Math.round(hs * (float) bucket / w));
+                  submit(new Runnable() {
+                      @Override public void run() {
+                          Bitmap nb = null;
+                          String err = null;
+                          try {
+                              nb = s.loadRegion(i, top, hs, bucket, outH);
+                          } catch (Throwable t) {
+                              nb = null;
+                              err = t.toString();
+                          }
+                          final Bitmap fb = nb;
+                          final String fe = err;
+                          synchronized (pending) { pending.remove(key); }
+                          main.post(new Runnable() {
+                              @Override public void run() {
+                                  if (bid != bookId) return;
+                                  if (fb != null) {
+                                      cache.put(key, fb);
+                                      if (lastTile.size() >= 8) lastTile.clear();
+                                      lastTile.put(i + ":" + k, fb);
+                                  } else if (fe != null && !stripErrorShown) {
+                                      stripErrorShown = true;
+                                      showInfo("Не открылась страница " + (i + 1) + ": " + fe, true);
+                                  }
+                                  invalidateStrip();
+                              }
+                          });
+                      }
+                  });
+                  return fallback;
+              }
+
+              private Bitmap pageBitmap(final int i, final int bucket) {
+                  final int bid = bookId;
+                  final String k = "s" + bid + ":" + i + "@" + bucket;
+                  Bitmap cached = cache.get(k);
+                  if (cached != null) return cached;
+                  Bitmap fallback = (lastBmp != null && i < lastBmp.length) ? lastBmp[i] : null;
+                  synchronized (pending) {
+                      if (pending.contains(k)) return fallback;
+                      pending.add(k);
+                  }
+                  final Sources.PageSource s = rawSrc;
+                  if (s == null) {
+                      synchronized (pending) { pending.remove(k); }
+                      return fallback;
+                  }
+                  submit(new Runnable() {
+                      @Override public void run() {
+                          Bitmap nb = null;
+                          String err = null;
+                          try {
+                              nb = s.load(i, bucket, 1 << 20);
+                          } catch (Throwable t) {
+                              nb = null;
+                              err = t.toString();
+                          }
+                          final Bitmap fb = nb;
+                          final String fe = err;
+                          synchronized (pending) { pending.remove(k); }
+                          main.post(new Runnable() {
+                              @Override public void run() {
+                                  if (bid != bookId) return;
+                                  if (fb != null) {
+                                      cache.put(k, fb);
+                                      if (lastBmp != null && i < lastBmp.length) lastBmp[i] = fb;
+                                  } else if (fe != null && !stripErrorShown) {
+                                      stripErrorShown = true;
+                                      showInfo("Не открылась страница " + (i + 1) + ": " + fe, true);
+                                  }
+                                  invalidateStrip();
+                              }
+                          });
+                      }
+                  });
+                  return fallback;
+              }
+
+              void invalidateStrip() {
+                  if (stripTop != null) stripTop.invalidate();
+                  if (bottom != null && bottom.strip != null) bottom.strip.invalidate();
+              }
+
+              /** Шаг по ленте на один экран (dir = 1 — вниз, -1 — вверх). */
+              void stripStep(int dir) {
+                  if (rawSrc == null || yU == null) return;
+                  float H = stripH();
+                  float S = stripS();
+                  double maxP = maxPos();
+                  if (dir > 0 && pos >= maxP - 1e-6) {
+                      markRead();
+                      if (!openSibling(1)) showInfo("Конец книги", true);
+                      return;
+                  }
+                  if (dir < 0 && pos <= 1e-6) {
+                      if (!openSibling(-1)) showInfo("Начало книги", true);
+                      return;
+                  }
+                  pos = clamp(pos + dir * 0.9 * H / S, 0, maxP);
+                  saveStripPos();
+                  invalidateStrip();
+                  showInfo("Стр. " + (pageAtPos(pos) + 1) + " / " + rawSrc.count(), true);
+              }
+
+              private void saveStripPos() {
+                  if (posKey == null || rawSrc == null) return;
+                  prefs.edit().putFloat("spos:" + posKey, (float) pos).putFloat("szoom:" + posKey, zoom).apply();
+              }
+
+              private void requestFrame() {
+                  if (!loopRunning) {
+                      loopRunning = true;
+                      Choreographer.getInstance().postFrameCallback(frameCb);
+                  }
+              }
+
+              private int fpsIdx() {
+                  return prefs.getInt("fps", 1);
+              }
+
+              private int fpsValue() {
+                  return FPS_VALUES[fpsIdx()];
+              }
+
+              /** Частота кадров: окно просит 120 Гц, если экран умеет; обновление ленты — выбранная частота. */
+              private void applyFps() {
+                  float hz = fpsValue() >= 120 ? 120f : 60f;
+                  WindowManager.LayoutParams lp = getWindow().getAttributes();
+                  lp.preferredRefreshRate = hz;
+                  getWindow().setAttributes(lp);
+                  if (bottom != null) bottom.setRefreshRate(hz);
+              }
+
+              private void cycleFps() {
+                  int next = (fpsIdx() + 1) % FPS_VALUES.length;
+                  prefs.edit().putInt("fps", next).apply();
+                  applyFps();
+                  showInfo("Кадры: " + FPS_NAMES[next] + " в секунду", true);
+              }
+
+              private int fillIdx(boolean top) {
+                  return prefs.getInt(top ? "fillTop" : "fillBot", top ? 1 : 0);
+              }
+
+              private static ImageView.ScaleType fillScale(int idx) {
+                  if (idx == 1) return ImageView.ScaleType.CENTER_CROP;
+                  if (idx == 2) return ImageView.ScaleType.FIT_XY;
+                  return ImageView.ScaleType.FIT_CENTER;
+              }
+
+              /** Заполнение экрана: верхний и нижний настраиваются отдельно. */
+              private void applyFill() {
+                  if (topView != null) topView.setScaleType(fillScale(fillIdx(true)));
+                  if (bottom != null) bottom.setScaleType(fillScale(fillIdx(false)));
+              }
+
+              private void cycleFill(boolean top) {
+                  int next = (fillIdx(top) + 1) % FILL_NAMES.length;
+                  prefs.edit().putInt(top ? "fillTop" : "fillBot", next).apply();
+                  applyFill();
+                  showInfo((top ? "Верхний экран: " : "Нижний экран: ") + FILL_NAMES[next], true);
+              }
+
+              private void onFrame(long nanos) {
+                  loopRunning = false;
+                  boolean zoomMoving = Math.abs(rAxis) > DEAD;
+                  boolean scrollMoving = Math.abs(lAxis) > DEAD;
+                  boolean moving = zoomMoving || scrollMoving;
+                  if (mode != MODE_STRIP || rawSrc == null || stripW() <= 0) {
+                      lastFrame = 0;
+                      return;
+                  }
+                  if (!moving) {
+                      if (wasMoving) saveStripPos();
+                      wasMoving = false;
+                      if (zoomShown) {
+                          zoomShown = false;
+                          main.postDelayed(hideZoom, 1000);
+                      }
+                      lastFrame = 0;
+                      return;
+                  }
+                  // Choreographer идёт с частотой экрана; пропускаем кадры до выбранной частоты
+                  long interval = 1000000000L / fpsValue();
+                  if (lastFrame != 0 && nanos - lastFrame < interval * 0.8) {
+                      requestFrame();
+                      return;
+                  }
+                  float dt = lastFrame == 0 ? 1f / fpsValue() : Math.min(0.05f, (nanos - lastFrame) / 1e9f);
+                  lastFrame = nanos;
+
+                  if (zoomMoving) {
+                      float up = -rAxis;                                   // вверх = приближение
+                      float f = (Math.abs(up) - DEAD) / (1f - DEAD) * Math.signum(up);
+                      zoom = clampZoom(zoom * (float) Math.exp(1.6f * f * dt));
+                      zoomLabel.setText("Zoom " + Math.round(zoom * 100) + "%");
+                      zoomLabel.setVisibility(View.VISIBLE);
+                      main.removeCallbacks(hideZoom);
+                      zoomShown = true;
+                  } else if (zoomShown) {
+                      zoomShown = false;
+                      main.postDelayed(hideZoom, 1000);
+                  }
+
+                  if (scrollMoving) {
+                      float f = (Math.abs(lAxis) - DEAD) / (1f - DEAD) * Math.signum(lAxis);
+                      float H = stripH();
+                      float S = stripS();
+                      pos += f * Math.abs(f) * 1.6 * H / S * dt;
+                  }
+                  pos = clamp(pos, 0, maxPos());
+                  invalidateStrip();
+                  wasMoving = true;
+                  requestFrame();
+              }
+
+              /** Шаг по крестовине с защитой от двойного срабатывания (клавиша DPAD и hat-событие). */
+              private void dpadNav(int dir) {
+                  long now = SystemClock.uptimeMillis();
+                  if (now - lastDpadMs < 120) return;
+                  lastDpadMs = now;
+                  if (dir > 0) next(); else prev();
+              }
+
+              private static boolean isDpadKey(int code) {
+                  return code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                          || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+              }
+
+              @Override
+              public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+                  if (ev.getAction() != MotionEvent.ACTION_MOVE
+                          || (ev.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) {
+                      return super.dispatchGenericMotionEvent(ev);
+                  }
+                  // крестовина приходит как hat-оси: обрабатываем здесь и систему не пускаем
+                  float hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X);
+                  float hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y);
+                  if (hx != hatX) {
+                      hatX = hx;
+                      if (hx > 0.5f) dpadNav(1); else if (hx < -0.5f) dpadNav(-1);
+                  }
+                  if (hy != hatY) {
+                      hatY = hy;
+                      if (hy > 0.5f) dpadNav(1); else if (hy < -0.5f) dpadNav(-1);
+                  }
+                  if (hx != 0 || hy != 0) return true;
+
+                  // левый стик — прокрутка, правый — зум
+                  lAxis = ev.getAxisValue(MotionEvent.AXIS_Y);
+                  float ry = ev.getAxisValue(MotionEvent.AXIS_RY);
+                  float rz = ev.getAxisValue(MotionEvent.AXIS_RZ);
+                  rAxis = Math.abs(rz) >= Math.abs(ry) ? rz : ry;
+                  if (mode == MODE_STRIP && (Math.abs(lAxis) > DEAD || Math.abs(rAxis) > DEAD || zoomShown || wasMoving)) {
+                      requestFrame();
+                  }
+                  return true;
+              }
+
+              // ---------- навигация ----------
+
+              void next() {
+                  if (src == null) return;
+                  if (mode == MODE_STRIP) {
+                      stripStep(1);
+                      return;
+                  }
+                  int n = page + effectiveStep();
+                  if (n >= src.count()) {
+                      markRead();
+                      if (!openSibling(1)) showInfo("Конец книги", true);
+                      return;
+                  }
+                  goTo(n);
+              }
+
+              void prev() {
+                  if (src == null) return;
+                  if (mode == MODE_STRIP) {
+                      stripStep(-1);
+                      return;
+                  }
+                  if (page == 0) {
+                      if (!openSibling(-1)) showInfo("Это начало", true);
+                      return;
+                  }
+                  goTo(Math.max(0, page - effectiveStep()));
+              }
+
+              /** Открыть следующую (dir = 1) или предыдущую (dir = -1) главу из той же папки. */
+              private boolean openSibling(int dir) {
+                  if (leaving) return true;
+                  if (siblings == null || sibIndex < 0 || treeUri == null) return false;
+                  int j = sibIndex + dir;
+                  if (j < 0 || j >= siblings.size()) {
+                      showInfo(dir > 0 ? "Это последняя глава в папке" : "Это первая глава в папке", true);
+                      return true;
+                  }
+                  Sources.Entry e = siblings.get(j);
+                  saveStripPos();
+                  uri = e.uri;
+                  kind = "file";
+                  startAt = dir > 0 ? "start" : "end";
+                  persisted = true;
+                  Toast.makeText(this, (dir > 0 ? "Дальше: " : "Назад: ") + e.name, Toast.LENGTH_SHORT).show();
+                  showInfo("Открываю…", false);
+                  startOpen(uri, kind);
+                  return true;
+              }
+
+              /** Главу дочитали до конца — статус «прочитано». */
+              private void markRead() {
+                  if (persisted && uri != null) MainActivity.setStatus(this, uri.toString(), "read");
+              }
+
+              private void goTo(int p) {
+                  page = p;
+                  prefs.edit().putInt(posKey, page).apply();
+                  render();
+              }
+
+              private void setMode(int m) {
+                  if (rawSrc != null) {
+                      if (mode == MODE_STRIP && m != MODE_STRIP) {
+                          page = src.firstVirtualOf(pageAtPos(pos));
+                      } else if (mode != MODE_STRIP && m == MODE_STRIP) {
+                          pos = yU[src.srcPageOf(page)];
+                      }
+                  }
+                  mode = m;
+                  prefs.edit().putInt("mode", mode).apply();
+                  String hint = "";
+                  if (mode == MODE_MANGA) hint = "\nПоверни Thor: верхний экран справа";
+                  if (mode == MODE_COMIC) hint = "\nПоверни Thor: верхний экран слева";
+                  render();
+                  showInfo(MODE_NAMES[mode] + hint, true);
+              }
+
+              private void toggleStep() {
+                  step = step == 2 ? 1 : 2;
+                  prefs.edit().putInt("step", step).apply();
+                  showInfo(step == 2 ? "Листаю по 2 страницы" : "Листаю по 1 странице", true);
+              }
+
+              /** 1 — дальше, -1 — назад, 2 — режим, 3 — шаг, 4 — меню, 5 — выход. */
+              private static int actionFor(int code) {
+                  switch (code) {
+                      case KeyEvent.KEYCODE_DPAD_RIGHT:
+                      case KeyEvent.KEYCODE_DPAD_DOWN:
+                      case KeyEvent.KEYCODE_BUTTON_A:
+                      case KeyEvent.KEYCODE_BUTTON_R1:
+                      case KeyEvent.KEYCODE_BUTTON_R2:
+                      case KeyEvent.KEYCODE_VOLUME_DOWN:
+                      case KeyEvent.KEYCODE_PAGE_DOWN:
+                      case KeyEvent.KEYCODE_SPACE:
+                          return 1;
+                      case KeyEvent.KEYCODE_DPAD_LEFT:
+                      case KeyEvent.KEYCODE_DPAD_UP:
+                      case KeyEvent.KEYCODE_BUTTON_L1:
+                      case KeyEvent.KEYCODE_BUTTON_L2:
+                      case KeyEvent.KEYCODE_VOLUME_UP:
+                      case KeyEvent.KEYCODE_PAGE_UP:
+                          return -1;
+                      case KeyEvent.KEYCODE_BUTTON_Y:
+                          return 2;
+                      case KeyEvent.KEYCODE_BUTTON_X:
+                          return 3;
+                      case KeyEvent.KEYCODE_BUTTON_START:
+                      case KeyEvent.KEYCODE_BUTTON_SELECT:
+                      case KeyEvent.KEYCODE_MENU:
+                          return 4;
+                      case KeyEvent.KEYCODE_BUTTON_B:
+                      case KeyEvent.KEYCODE_BACK:
+                      case KeyEvent.KEYCODE_ESCAPE:
+                          return 5;
+                      default:
+                          return 0;
+                  }
+              }
+
+              boolean handleKey(KeyEvent e) {
+                  // L3 (нажатие левого стика) — ориентация экрана
+                  if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBL) {
+                      if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) cycleOrientation();
+                      return true;
+                  }
+                  int action = actionFor(e.getKeyCode());
+                  if (action == 0) return false;
+                  if (leaving) return true;
+                  if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+                  if (Math.abs(action) > 1 && e.getRepeatCount() > 0) return true;
+                  if ((action == 1 || action == -1) && isDpadKey(e.getKeyCode())) {
+                      dpadNav(action);
+                      return true;
+                  }
+                  switch (action) {
+                      case 1: next(); break;
+                      case -1: prev(); break;
+                      case 2: setMode((mode + 1) % 4); break;
+                      case 3: toggleStep(); break;
+                      case 4: showMenu(); break;
+                      case 5: finish(); break;
+                      default: break;
+                  }
+                  return true;
+              }
+
+              @Override
+              public boolean dispatchKeyEvent(KeyEvent e) {
+                  return handleKey(e) || super.dispatchKeyEvent(e);
+              }
+
+              // ---------- меню ----------
+
+              void showMenu() {
+                  if (rawSrc == null) return;
+                  String[] items = {
+                          "Режим: " + MODE_NAMES[mode],
+                          step == 2 ? "Листать по 1 странице" : "Листать по 2 страницы",
+                          "Сдвинуть на 1 страницу (если развороты сбились)",
+                          "Перейти к странице…",
+                          orientName(orientIdx()),
+                          "Яркость: " + BRIGHT_NAMES[brightIdx()],
+                          "Настройки…",
+                          "Закрыть книгу"
+                  };
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle(title + "  (" + positionText() + ")")
+                          .setItems(items, new DialogInterface.OnClickListener() {
+                              @Override
+                              public void onClick(DialogInterface d, int which) {
+                                  switch (which) {
+                                      case 0: chooseMode(); break;
+                                      case 1: toggleStep(); break;
+                                      case 2:
+                                          if (mode != MODE_STRIP && src != null) {
+                                              if (page + 1 < src.count()) goTo(page + 1);
+                                              else if (page > 0) goTo(page - 1);
+                                          }
+                                          break;
+                                      case 3: askPage(); break;
+                                      case 4: cycleOrientation(); break;
+                                      case 5: cycleBrightness(); break;
+                                      case 6: showSettings(); break;
+                                      case 7: finish(); break;
+                                      default: break;
+                                  }
+                              }
+                          })
+                          .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                              @Override
+                              public void onDismiss(DialogInterface d) {
+                                  hideBars(getWindow());
+                              }
+                          })
+                          .show();
+              }
+
+              /** Раздел «Настройки»: частота кадров, заполнение экранов, яркость. */
+              private void showSettings() {
+                  Display dd = getDisplay();
+                  int hz = dd != null ? Math.round(dd.getRefreshRate()) : 60;
+                  String[] items = {
+                          "Частота кадров: " + FPS_NAMES[fpsIdx()] + "  (экран " + hz + " Гц)",
+                          "Верхний экран: " + FILL_NAMES[fillIdx(true)],
+                          "Нижний экран: " + FILL_NAMES[fillIdx(false)],
+                          "Яркость: " + BRIGHT_NAMES[brightIdx()]
+                  };
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Настройки")
+                          .setItems(items, new DialogInterface.OnClickListener() {
+                              @Override
+                              public void onClick(DialogInterface d, int which) {
+                                  if (which == 0) cycleFps();
+                                  else if (which == 1) cycleFill(true);
+                                  else if (which == 2) cycleFill(false);
+                                  else cycleBrightness();
+                                  showSettings();
+                              }
+                          })
+                          .setNegativeButton("Закрыть", null)
+                          .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                              @Override
+                              public void onDismiss(DialogInterface d) {
+                                  hideBars(getWindow());
+                              }
+                          })
+                          .show();
+              }
+
+              private void chooseMode() {
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Режим чтения")
+                          .setSingleChoiceItems(MODE_NAMES, mode, new DialogInterface.OnClickListener() {
+                              @Override
+                              public void onClick(DialogInterface d, int which) {
+                                  d.dismiss();
+                                  setMode(which);
+                              }
+                          })
+                          .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                              @Override
+                              public void onDismiss(DialogInterface d) {
+                                  hideBars(getWindow());
+                              }
+                          })
+                          .show();
+              }
+
+              private void askPage() {
+                  final EditText et = new EditText(this);
+                  et.setInputType(InputType.TYPE_CLASS_NUMBER);
+                  et.setHint("1–" + pageCount());
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Перейти к странице")
+                          .setView(et)
+                          .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                              @Override
+                              public void onClick(DialogInterface d, int w) {
+                                  try {
+                                      int p = Integer.parseInt(et.getText().toString().trim()) - 1;
+                                      if (rawSrc == null) return;
+                                      if (mode == MODE_STRIP) {
+                                          int idx = Math.max(0, Math.min(p, rawSrc.count() - 1));
+                                          pos = yU[idx];
+                                          saveStripPos();
+                                          render();
+                                      } else if (src != null) {
+                                          goTo(Math.max(0, Math.min(p, src.count() - 1)));
+                                      }
+                                  } catch (NumberFormatException ignored) {
+                                  }
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                              @Override
+                              public void onDismiss(DialogInterface d) {
+                                  hideBars(getWindow());
+                              }
+                          })
+                          .show();
+              }
+
+              // ---------- разное ----------
+
+              static void hideBars(Window w) {
+                  try {
+                      WindowInsetsController c = w.getInsetsController();
+                      if (c != null) {
+                          c.hide(WindowInsets.Type.systemBars());
+                          c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                      }
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              private int orientIdx() {
+                  return prefs.getInt("orient", 0);
+              }
+
+              /** 0 — ландшафт, 1 — портрет, 2 — авто по датчику. */
+              private void applyOrientation() {
+                  int i = orientIdx();
+                  setRequestedOrientation(i == 0 ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                          : i == 1 ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                          : ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+              }
+
+              private static final String[] BRIGHT_NAMES = {"100%", "60%", "35%"};
+              private static final float[] BRIGHT_VALUES = {1f, 0.6f, 0.35f};
+
+              private int brightIdx() {
+                  return prefs.getInt("bright", 1);
+              }
+
+              /** Яркость экрана: ниже — меньше расход батареи. */
+              private void applyBrightness() {
+                  float v = BRIGHT_VALUES[brightIdx()];
+                  WindowManager.LayoutParams lp = getWindow().getAttributes();
+                  lp.screenBrightness = v;
+                  getWindow().setAttributes(lp);
+                  if (bottom != null) bottom.setBrightness(v);
+              }
+
+              private void cycleBrightness() {
+                  int next = (brightIdx() + 1) % BRIGHT_VALUES.length;
+                  prefs.edit().putInt("bright", next).apply();
+                  applyBrightness();
+                  showInfo("Яркость: " + BRIGHT_NAMES[next], true);
+              }
+
+              private void cycleOrientation() {
+                  int next = (orientIdx() + 1) % 3;
+                  prefs.edit().putInt("orient", next).apply();
+                  applyOrientation();
+                  showInfo(orientName(next), true);
+              }
+
+              static String orientName(int i) {
+                  if (i == 0) return "Ориентация: ландшафт";
+                  if (i == 1) return "Ориентация: портрет (вертикально)";
+                  return "Ориентация: авто (датчик)";
+              }
+
+              private int dp(int v) {
+                  return Math.round(v * getResources().getDisplayMetrics().density);
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk DualManga.apk
+          gh release create "v${{ github.run_number }}" DualManga.apk --repo "$GITHUB_REPOSITORY" --title "Dual Manga v${{ github.run_number }}" --notes "Скачай DualManga.apk и установи на AYN Thor."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DualManga
+          path: DualManga.apk
