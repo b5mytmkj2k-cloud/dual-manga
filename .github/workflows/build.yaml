@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 23
-                  versionName '1.22'
+                  versionCode 24
+                  versionName '1.23'
               }
 
               signingConfigs {
@@ -1559,7 +1559,7 @@ jobs:
                   labels.add("Вернуть автообложку");
                   if (local) {
                       labels.add("Добавить картинки в папку");
-                      labels.add("Страницы: просмотр и удаление");
+                      labels.add("Страницы или главы: просмотр и удаление");
                       labels.add("Удалить папку");
                   }
                   new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -1909,6 +1909,7 @@ jobs:
               // ---------- страницы папки: просмотр и удаление ----------
 
               private boolean inPages;
+              private boolean pagesBooks;
               private Item pagesItem;
               private final List<File> pageFiles = new ArrayList<File>();
               private final Set<Integer> selected = new HashSet<Integer>();
@@ -1962,9 +1963,16 @@ jobs:
               }
 
               private void showPages(Item it) {
-                  List<File> files = imageFilesOf(new File(it.uri.getPath()));
+                  File dir = new File(it.uri.getPath());
+                  List<File> files = imageFilesOf(dir);
+                  pagesBooks = false;
                   if (files.isEmpty()) {
-                      Toast.makeText(this, "В этой папке нет картинок (это книга или пустая папка)", Toast.LENGTH_LONG).show();
+                      // в папке главы (PDF/CBZ/ZIP) — показываем главы для удаления
+                      files = Sources.bookFilesOf(dir);
+                      pagesBooks = true;
+                  }
+                  if (files.isEmpty()) {
+                      Toast.makeText(this, "В папке нет картинок и глав", Toast.LENGTH_LONG).show();
                       return;
                   }
                   if (thumbCache == null) {
@@ -1989,7 +1997,7 @@ jobs:
                   pagesRoot.setPadding(pad, pad, pad, pad);
                   pagesTitle = text("", 16, true);
                   pagesRoot.addView(pagesTitle);
-                  pagesRoot.addView(text("A — выбрать · X — удалить выбранные · Y — все / снять · B — назад", 12, false));
+                  pagesRoot.addView(text((pagesBooks ? "Главы" : "Страницы") + ": A — выбрать · X — удалить выбранные · Y — все / снять · B — назад", 12, false));
                   ScrollView sv = new ScrollView(this);
                   pagesGrid = new LinearLayout(this);
                   pagesGrid.setOrientation(LinearLayout.VERTICAL);
@@ -2027,12 +2035,27 @@ jobs:
                   lp.setMargins(dp(2), dp(2), dp(2), dp(2));
                   cell.setLayoutParams(lp);
 
-                  ImageView iv = new ImageView(this);
-                  iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                  iv.setBackgroundColor(0xFF0C1712);
-                  iv.setTag(f.getPath());
-                  cell.addView(iv, new FrameLayout.LayoutParams(pCellW - dp(6), (int) ((pCellW - dp(6)) * 1.45f)));
-                  loadThumb(iv, f.getPath());
+                  if (pagesBooks) {
+                      // глава: название из имени файла вместо картинки
+                      TextView title = new TextView(this);
+                      title.setText(Sources.chapterTitle(f.getName()));
+                      title.setTextColor(0xFFD8FFE6);
+                      title.setTypeface(Typeface.MONOSPACE);
+                      title.setTextSize(13);
+                      title.setBackgroundColor(0xFF0C1712);
+                      title.setGravity(Gravity.CENTER);
+                      title.setPadding(dp(6), dp(6), dp(6), dp(6));
+                      title.setMaxLines(5);
+                      title.setEllipsize(TextUtils.TruncateAt.END);
+                      cell.addView(title, new FrameLayout.LayoutParams(pCellW - dp(6), (int) ((pCellW - dp(6)) * 1.45f)));
+                  } else {
+                      ImageView iv = new ImageView(this);
+                      iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                      iv.setBackgroundColor(0xFF0C1712);
+                      iv.setTag(f.getPath());
+                      cell.addView(iv, new FrameLayout.LayoutParams(pCellW - dp(6), (int) ((pCellW - dp(6)) * 1.45f)));
+                      loadThumb(iv, f.getPath());
+                  }
 
                   TextView num = new TextView(this);
                   num.setText(String.format(Locale.ROOT, "%03d", i + 1));
@@ -2183,7 +2206,7 @@ jobs:
                   if (idx.isEmpty() && pFocus < pageFiles.size()) idx.add(pFocus);
                   if (idx.isEmpty()) return;
                   new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                          .setTitle("Удалить страниц: " + idx.size() + "?")
+                          .setTitle("Удалить: " + idx.size() + "?")
                           .setMessage("Картинки удалятся из приложения. Файлы в телефоне не трогаются.")
                           .setPositiveButton("Удалить", new DialogInterface.OnClickListener() {
                               @Override public void onClick(DialogInterface d, int w) {
@@ -2196,7 +2219,8 @@ jobs:
                                   new File(coverDir(), autoName(pagesItem.key)).delete();
                                   thumbQueued.remove(pagesItem.key);
                                   pageFiles.clear();
-                                  pageFiles.addAll(imageFilesOf(new File(pagesItem.uri.getPath())));
+                                  File dir = new File(pagesItem.uri.getPath());
+                                  pageFiles.addAll(pagesBooks ? Sources.bookFilesOf(dir) : imageFilesOf(dir));
                                   selected.clear();
                                   if (pFocus >= pageFiles.size()) pFocus = Math.max(0, pageFiles.size() - 1);
                                   renderPages();
