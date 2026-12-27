@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 8
-                  versionName '1.7'
+                  versionCode 11
+                  versionName '1.10'
               }
 
               signingConfigs {
@@ -872,6 +872,7 @@ jobs:
           import android.view.Display;
           import android.view.KeyEvent;
           import android.view.MotionEvent;
+          import android.view.WindowManager;
           import android.view.View;
           import android.widget.FrameLayout;
           import android.widget.ImageView;
@@ -920,6 +921,12 @@ jobs:
                   setContentView(box);
                   getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   ReaderActivity.hideBars(getWindow());
+              }
+
+              void setBrightness(float v) {
+                  WindowManager.LayoutParams lp = getWindow().getAttributes();
+                  lp.screenBrightness = v;
+                  getWindow().setAttributes(lp);
               }
 
               void setStripMode(boolean on) {
@@ -1234,7 +1241,6 @@ jobs:
           import android.os.Looper;
           import android.text.InputType;
           import android.util.LruCache;
-          import android.view.Choreographer;
           import android.view.Display;
           import android.view.GestureDetector;
           import android.view.Gravity;
@@ -1296,6 +1302,7 @@ jobs:
               private Sources.PageSource rawSrc;   // сырые страницы (для ленты)
               private Sources.SlicedSource src;    // страницы для paged-режимов
               private double[] yU;                 // начало каждой страницы в единицах ширины, последний — общая высота
+              private Bitmap[] lastBmp;            // последняя готовая версия каждой страницы (показываем, пока декодируется новая)
               private Uri uri;
               private String kind = "file";
               private String title = "";
@@ -1310,6 +1317,8 @@ jobs:
               private List<Sources.Entry> siblings;
               private int sibIndex = -1;
 
+              private int bookId;              // меняется при каждой открытой главе: отсекает результаты старых загрузок
+              private boolean stripErrorShown;
               private int page;
               private int mode;
               private int step;
@@ -1331,8 +1340,10 @@ jobs:
               private final Runnable hideZoom = new Runnable() {
                   @Override public void run() { zoomLabel.setVisibility(View.GONE); }
               };
-              private final Choreographer.FrameCallback frameCb = new Choreographer.FrameCallback() {
-                  @Override public void doFrame(long frameTimeNanos) { onFrame(frameTimeNanos); }
+              /** Лента перерисовывается 30 раз в секунду, а не 60: меньше нагрузка на GPU и батарею. */
+              private static final long FRAME_MS = 33;
+              private final Runnable frameTick = new Runnable() {
+                  @Override public void run() { onFrame(System.nanoTime()); }
               };
 
               private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
@@ -1368,6 +1379,16 @@ jobs:
                   stripTop.setVisibility(View.GONE);
                   root.addView(stripTop, new FrameLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                  stripTop.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                      @Override
+                      public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                          if (rawSrc != null && mode == MODE_STRIP && (r - l != or - ol || b - t != ob - ot)) {
+                              main.post(new Runnable() {
+                                  @Override public void run() { render(); }
+                              });
+                          }
+                      }
+                  });
 
                   int p = dp(8);
                   info = label(p);
@@ -1387,6 +1408,7 @@ jobs:
 
                   setContentView(root);
                   hideBars(getWindow());
+                  applyBrightness();
 
                   final GestureDetector gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
                       @Override
@@ -1438,6 +1460,12 @@ jobs:
                   showInfo("Открываю…", false);
                   final Uri u = uri;
                   final String k = kind;
+                  startOpen(u, k);
+              }
+
+              /** Фоновое открытие книги. bookId отсекает результаты предыдущей главы. */
+              private void startOpen(final Uri u, final String k) {
+                  final int id = ++bookId;
                   final Uri tree = treeUri != null ? treeUri : libraryUri();
                   submit(new Runnable() {
                       @Override
@@ -1455,14 +1483,21 @@ jobs:
                               final Sources.SlicedSource fs = s;
                               final int[][] fsz = sz;
                               main.post(new Runnable() {
-                                  @Override public void run() { onOpened(fraw, fs, fsz, name, sib, tree); }
+                                  @Override public void run() {
+                                      if (id != bookId) {
+                                          fraw.close();
+                                          return;
+                                      }
+                                      onOpened(fraw, fs, fsz, name, sib, tree);
+                                  }
                               });
                           } catch (Throwable t) {
                               final String msg = t.getMessage() != null ? t.getMessage() : t.toString();
                               main.post(new Runnable() {
                                   @Override public void run() {
+                                      if (id != bookId) return;
                                       Toast.makeText(ReaderActivity.this, "Не удалось открыть: " + msg, Toast.LENGTH_LONG).show();
-                                      finish();
+                                      if (rawSrc == null) finish();
                                   }
                               });
                           }
@@ -1536,6 +1571,7 @@ jobs:
               private void buildLayout(int[][] sz) {
                   int n = sz.length;
                   yU = new double[n + 1];
+                  lastBmp = new Bitmap[n];
                   for (int i = 0; i < n; i++) {
                       int[] s = sz[i];
                       double w = (s != null && s[0] > 0) ? s[0] : 1000.0;
@@ -1555,9 +1591,18 @@ jobs:
                       finish();
                       return;
                   }
+                  Sources.PageSource old = rawSrc;
                   rawSrc = raw;
                   src = s;
                   title = name;
+                  stripErrorShown = false;
+                  cache.evictAll();
+                  if (old != null && old != raw) {
+                      final Sources.PageSource fold = old;
+                      submit(new Runnable() {
+                          @Override public void run() { fold.close(); }
+                      });
+                  }
                   buildLayout(sz);
                   posKey = persisted ? "pos:" + uri : "pos:name:" + name + ":" + raw.count();
                   findSiblings(sib, name, tree);
@@ -1605,7 +1650,6 @@ jobs:
               @Override
               protected void onDestroy() {
                   super.onDestroy();
-                  Choreographer.getInstance().removeFrameCallback(frameCb);
                   main.removeCallbacksAndMessages(null);
                   final Sources.PageSource s = rawSrc;
                   rawSrc = null;
@@ -1653,6 +1697,7 @@ jobs:
                           BottomScreen b = new BottomScreen(this, d);
                           b.show();
                           b.setStripMode(mode == MODE_STRIP);
+                          b.setBrightness(BRIGHT_VALUES[brightIdx()]);
                           bottom = b;
                           changed = true;
                       } catch (Exception ignored) {
@@ -1677,8 +1722,8 @@ jobs:
                   return bottom != null ? step : 1;
               }
 
-              private static String key(int idx, int w, int h, int rot) {
-                  return idx + ":" + w + "x" + h + ":" + rot;
+              private String key(int idx, int w, int h, int rot) {
+                  return bookId + ":" + idx + ":" + w + "x" + h + ":" + rot;
               }
 
               private int pageCount() {
@@ -1698,7 +1743,7 @@ jobs:
                       stripTop.setVisibility(View.VISIBLE);
                       topView.setVisibility(View.GONE);
                       if (bottom != null) bottom.setStripMode(true);
-                      pos = clamp(pos, 0, maxPos());
+                      if (stripH() > 0) pos = clamp(pos, 0, maxPos());
                       invalidateStrip();
                       return;
                   }
@@ -1791,7 +1836,7 @@ jobs:
                   final int bw = bi != null ? bi.getWidth() : 0;
                   final int bh = bi != null ? bi.getHeight() : 0;
                   int st = effectiveStep();
-                  int[] bases = {page + st, page - st};
+                  int[] bases = {page + st};
                   for (int b0 : bases) {
                       final int base = b0;
                       submit(new Runnable() {
@@ -1860,8 +1905,11 @@ jobs:
               }
 
               private int bucketFor(float S) {
-                  int b = (int) Math.ceil(S / 32f) * 32;
-                  int cap = (int) Math.max(64f, stripW() * 2f);
+                  float W = stripW();
+                  float step = Math.max(32f, W * 0.25f);
+                  int q = Math.max(1, Math.round(S / step));
+                  int b = Math.round(q * step);
+                  int cap = (int) Math.max(64f, W * 2f);
                   return Math.max(32, Math.min(b, cap));
               }
 
@@ -1888,37 +1936,49 @@ jobs:
               }
 
               private Bitmap pageBitmap(final int i, final int bucket) {
-                  final String k = "s" + i + "@" + bucket;
+                  final int bid = bookId;
+                  final String k = "s" + bid + ":" + i + "@" + bucket;
                   Bitmap cached = cache.get(k);
                   if (cached != null) return cached;
+                  Bitmap fallback = (lastBmp != null && i < lastBmp.length) ? lastBmp[i] : null;
                   synchronized (pending) {
-                      if (pending.contains(k)) return null;
+                      if (pending.contains(k)) return fallback;
                       pending.add(k);
                   }
                   final Sources.PageSource s = rawSrc;
                   if (s == null) {
                       synchronized (pending) { pending.remove(k); }
-                      return null;
+                      return fallback;
                   }
                   submit(new Runnable() {
                       @Override public void run() {
                           Bitmap nb = null;
+                          String err = null;
                           try {
                               nb = s.load(i, bucket, 1 << 20);
                           } catch (Throwable t) {
                               nb = null;
+                              err = t.toString();
                           }
                           final Bitmap fb = nb;
+                          final String fe = err;
                           synchronized (pending) { pending.remove(k); }
                           main.post(new Runnable() {
                               @Override public void run() {
-                                  if (fb != null) cache.put(k, fb);
+                                  if (bid != bookId) return;
+                                  if (fb != null) {
+                                      cache.put(k, fb);
+                                      if (lastBmp != null && i < lastBmp.length) lastBmp[i] = fb;
+                                  } else if (fe != null && !stripErrorShown) {
+                                      stripErrorShown = true;
+                                      showInfo("Не открылась страница " + (i + 1) + ": " + fe, true);
+                                  }
                                   invalidateStrip();
                               }
                           });
                       }
                   });
-                  return null;
+                  return fallback;
               }
 
               void invalidateStrip() {
@@ -1954,7 +2014,7 @@ jobs:
               private void requestFrame() {
                   if (!loopRunning) {
                       loopRunning = true;
-                      Choreographer.getInstance().postFrameCallback(frameCb);
+                      main.postDelayed(frameTick, FRAME_MS);
                   }
               }
 
@@ -2056,18 +2116,15 @@ jobs:
                       showInfo(dir > 0 ? "Это последняя глава в папке" : "Это первая глава в папке", true);
                       return true;
                   }
-                  leaving = true;
                   Sources.Entry e = siblings.get(j);
-                  Intent i = new Intent(this, ReaderActivity.class);
-                  i.putExtra("uri", e.uri.toString());
-                  i.putExtra("kind", "file");
-                  i.putExtra("tree", treeUri.toString());
-                  i.putExtra("startAt", dir > 0 ? "start" : "end");
+                  saveStripPos();
+                  uri = e.uri;
+                  kind = "file";
+                  startAt = dir > 0 ? "start" : "end";
+                  persisted = true;
                   Toast.makeText(this, (dir > 0 ? "Дальше: " : "Назад: ") + e.name, Toast.LENGTH_SHORT).show();
-                  startActivity(i);
-                  overridePendingTransition(0, 0);
-                  finish();
-                  overridePendingTransition(0, 0);
+                  showInfo("Открываю…", false);
+                  startOpen(uri, kind);
                   return true;
               }
 
@@ -2174,6 +2231,7 @@ jobs:
                           "Сдвинуть на 1 страницу (если развороты сбились)",
                           "Перейти к странице…",
                           orientName(orientIdx()),
+                          "Яркость: " + BRIGHT_NAMES[brightIdx()],
                           "Закрыть книгу"
                   };
                   new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -2192,7 +2250,8 @@ jobs:
                                           break;
                                       case 3: askPage(); break;
                                       case 4: cycleOrientation(); break;
-                                      case 5: finish(); break;
+                                      case 5: cycleBrightness(); break;
+                                      case 6: finish(); break;
                                       default: break;
                                   }
                               }
@@ -2283,6 +2342,29 @@ jobs:
                   setRequestedOrientation(i == 0 ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                           : i == 1 ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                           : ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+              }
+
+              private static final String[] BRIGHT_NAMES = {"100%", "60%", "35%"};
+              private static final float[] BRIGHT_VALUES = {1f, 0.6f, 0.35f};
+
+              private int brightIdx() {
+                  return prefs.getInt("bright", 1);
+              }
+
+              /** Яркость экрана: ниже — меньше расход батареи. */
+              private void applyBrightness() {
+                  float v = BRIGHT_VALUES[brightIdx()];
+                  WindowManager.LayoutParams lp = getWindow().getAttributes();
+                  lp.screenBrightness = v;
+                  getWindow().setAttributes(lp);
+                  if (bottom != null) bottom.setBrightness(v);
+              }
+
+              private void cycleBrightness() {
+                  int next = (brightIdx() + 1) % BRIGHT_VALUES.length;
+                  prefs.edit().putInt("bright", next).apply();
+                  applyBrightness();
+                  showInfo("Яркость: " + BRIGHT_NAMES[next], true);
               }
 
               private void cycleOrientation() {
