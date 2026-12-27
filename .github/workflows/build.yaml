@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 12
-                  versionName '1.11'
+                  versionCode 13
+                  versionName '1.12'
               }
 
               signingConfigs {
@@ -929,6 +929,16 @@ jobs:
                   getWindow().setAttributes(lp);
               }
 
+              void setRefreshRate(float hz) {
+                  WindowManager.LayoutParams lp = getWindow().getAttributes();
+                  lp.preferredRefreshRate = hz;
+                  getWindow().setAttributes(lp);
+              }
+
+              void setScaleType(ImageView.ScaleType t) {
+                  if (image != null) image.setScaleType(t);
+              }
+
               void setStripMode(boolean on) {
                   if (strip == null || image == null) return;
                   strip.setVisibility(on ? View.VISIBLE : View.GONE);
@@ -1242,6 +1252,7 @@ jobs:
           import android.text.InputType;
           import android.util.LruCache;
           import android.view.Display;
+          import android.view.Choreographer;
           import android.view.GestureDetector;
           import android.view.Gravity;
           import android.view.InputDevice;
@@ -1345,10 +1356,11 @@ jobs:
               private final Runnable hideZoom = new Runnable() {
                   @Override public void run() { zoomLabel.setVisibility(View.GONE); }
               };
-              /** Лента перерисовывается 30 раз в секунду, а не 60: меньше нагрузка на GPU и батарею. */
-              private static final long FRAME_MS = 33;
-              private final Runnable frameTick = new Runnable() {
-                  @Override public void run() { onFrame(System.nanoTime()); }
+              static final int[] FPS_VALUES = {30, 60, 120};
+              static final String[] FPS_NAMES = {"30", "60", "120"};
+              static final String[] FILL_NAMES = {"вписать (с полями)", "заполнить (с обрезкой)", "растянуть"};
+              private final Choreographer.FrameCallback frameCb = new Choreographer.FrameCallback() {
+                  @Override public void doFrame(long frameTimeNanos) { onFrame(frameTimeNanos); }
               };
 
               private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
@@ -1414,6 +1426,8 @@ jobs:
                   setContentView(root);
                   hideBars(getWindow());
                   applyBrightness();
+                  applyFps();
+                  applyFill();
 
                   final GestureDetector gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
                       @Override
@@ -1663,6 +1677,7 @@ jobs:
               @Override
               protected void onDestroy() {
                   super.onDestroy();
+                  Choreographer.getInstance().removeFrameCallback(frameCb);
                   main.removeCallbacksAndMessages(null);
                   final Sources.PageSource s = rawSrc;
                   rawSrc = null;
@@ -1711,6 +1726,8 @@ jobs:
                           b.show();
                           b.setStripMode(mode == MODE_STRIP);
                           b.setBrightness(BRIGHT_VALUES[brightIdx()]);
+                          b.setRefreshRate(fpsValue() >= 120 ? 120f : 60f);
+                          b.setScaleType(fillScale(fillIdx(false)));
                           bottom = b;
                           changed = true;
                       } catch (Exception ignored) {
@@ -1763,6 +1780,7 @@ jobs:
                   stripTop.setVisibility(View.GONE);
                   topView.setVisibility(View.VISIBLE);
                   if (bottom != null) bottom.setStripMode(false);
+                  applyFill();
 
                   final int gen = ++generation;
                   final int rot = rotation();
@@ -2095,21 +2113,84 @@ jobs:
               private void requestFrame() {
                   if (!loopRunning) {
                       loopRunning = true;
-                      main.postDelayed(frameTick, FRAME_MS);
+                      Choreographer.getInstance().postFrameCallback(frameCb);
                   }
+              }
+
+              private int fpsIdx() {
+                  return prefs.getInt("fps", 1);
+              }
+
+              private int fpsValue() {
+                  return FPS_VALUES[fpsIdx()];
+              }
+
+              /** Частота кадров: окно просит 120 Гц, если экран умеет; обновление ленты — выбранная частота. */
+              private void applyFps() {
+                  float hz = fpsValue() >= 120 ? 120f : 60f;
+                  WindowManager.LayoutParams lp = getWindow().getAttributes();
+                  lp.preferredRefreshRate = hz;
+                  getWindow().setAttributes(lp);
+                  if (bottom != null) bottom.setRefreshRate(hz);
+              }
+
+              private void cycleFps() {
+                  int next = (fpsIdx() + 1) % FPS_VALUES.length;
+                  prefs.edit().putInt("fps", next).apply();
+                  applyFps();
+                  showInfo("Кадры: " + FPS_NAMES[next] + " в секунду", true);
+              }
+
+              private int fillIdx(boolean top) {
+                  return prefs.getInt(top ? "fillTop" : "fillBot", top ? 1 : 0);
+              }
+
+              private static ImageView.ScaleType fillScale(int idx) {
+                  if (idx == 1) return ImageView.ScaleType.CENTER_CROP;
+                  if (idx == 2) return ImageView.ScaleType.FIT_XY;
+                  return ImageView.ScaleType.FIT_CENTER;
+              }
+
+              /** Заполнение экрана: верхний и нижний настраиваются отдельно. */
+              private void applyFill() {
+                  if (topView != null) topView.setScaleType(fillScale(fillIdx(true)));
+                  if (bottom != null) bottom.setScaleType(fillScale(fillIdx(false)));
+              }
+
+              private void cycleFill(boolean top) {
+                  int next = (fillIdx(top) + 1) % FILL_NAMES.length;
+                  prefs.edit().putInt(top ? "fillTop" : "fillBot", next).apply();
+                  applyFill();
+                  showInfo((top ? "Верхний экран: " : "Нижний экран: ") + FILL_NAMES[next], true);
               }
 
               private void onFrame(long nanos) {
                   loopRunning = false;
+                  boolean zoomMoving = Math.abs(rAxis) > DEAD;
+                  boolean scrollMoving = Math.abs(lAxis) > DEAD;
+                  boolean moving = zoomMoving || scrollMoving;
                   if (mode != MODE_STRIP || rawSrc == null || stripW() <= 0) {
                       lastFrame = 0;
                       return;
                   }
-                  float dt = lastFrame == 0 ? 1f / 60f : Math.min(0.05f, (nanos - lastFrame) / 1e9f);
+                  if (!moving) {
+                      if (wasMoving) saveStripPos();
+                      wasMoving = false;
+                      if (zoomShown) {
+                          zoomShown = false;
+                          main.postDelayed(hideZoom, 1000);
+                      }
+                      lastFrame = 0;
+                      return;
+                  }
+                  // Choreographer идёт с частотой экрана; пропускаем кадры до выбранной частоты
+                  long interval = 1000000000L / fpsValue();
+                  if (lastFrame != 0 && nanos - lastFrame < interval * 0.8) {
+                      requestFrame();
+                      return;
+                  }
+                  float dt = lastFrame == 0 ? 1f / fpsValue() : Math.min(0.05f, (nanos - lastFrame) / 1e9f);
                   lastFrame = nanos;
-
-                  boolean zoomMoving = Math.abs(rAxis) > DEAD;
-                  boolean scrollMoving = Math.abs(lAxis) > DEAD;
 
                   if (zoomMoving) {
                       float up = -rAxis;                                   // вверх = приближение
@@ -2132,15 +2213,8 @@ jobs:
                   }
                   pos = clamp(pos, 0, maxPos());
                   invalidateStrip();
-
-                  boolean moving = zoomMoving || scrollMoving;
-                  if (wasMoving && !moving) saveStripPos();
-                  wasMoving = moving;
-                  if (moving) {
-                      requestFrame();
-                  } else {
-                      lastFrame = 0;
-                  }
+                  wasMoving = true;
+                  requestFrame();
               }
 
               @Override
@@ -2313,6 +2387,7 @@ jobs:
                           "Перейти к странице…",
                           orientName(orientIdx()),
                           "Яркость: " + BRIGHT_NAMES[brightIdx()],
+                          "Настройки…",
                           "Закрыть книгу"
                   };
                   new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -2332,11 +2407,44 @@ jobs:
                                       case 3: askPage(); break;
                                       case 4: cycleOrientation(); break;
                                       case 5: cycleBrightness(); break;
-                                      case 6: finish(); break;
+                                      case 6: showSettings(); break;
+                                      case 7: finish(); break;
                                       default: break;
                                   }
                               }
                           })
+                          .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                              @Override
+                              public void onDismiss(DialogInterface d) {
+                                  hideBars(getWindow());
+                              }
+                          })
+                          .show();
+              }
+
+              /** Раздел «Настройки»: частота кадров, заполнение экранов, яркость. */
+              private void showSettings() {
+                  Display dd = getDisplay();
+                  int hz = dd != null ? Math.round(dd.getRefreshRate()) : 60;
+                  String[] items = {
+                          "Частота кадров: " + FPS_NAMES[fpsIdx()] + "  (экран " + hz + " Гц)",
+                          "Верхний экран: " + FILL_NAMES[fillIdx(true)],
+                          "Нижний экран: " + FILL_NAMES[fillIdx(false)],
+                          "Яркость: " + BRIGHT_NAMES[brightIdx()]
+                  };
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Настройки")
+                          .setItems(items, new DialogInterface.OnClickListener() {
+                              @Override
+                              public void onClick(DialogInterface d, int which) {
+                                  if (which == 0) cycleFps();
+                                  else if (which == 1) cycleFill(true);
+                                  else if (which == 2) cycleFill(false);
+                                  else cycleBrightness();
+                                  showSettings();
+                              }
+                          })
+                          .setNegativeButton("Закрыть", null)
                           .setOnDismissListener(new DialogInterface.OnDismissListener() {
                               @Override
                               public void onDismiss(DialogInterface d) {
