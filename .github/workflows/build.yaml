@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 17
-                  versionName '1.16'
+                  versionCode 18
+                  versionName '1.17'
               }
 
               signingConfigs {
@@ -703,7 +703,7 @@ jobs:
                               return naturalCompare(a.getName(), b.getName());
                           }
                       });
-                      if (files.isEmpty()) throw new IOException("В папке нет картинок");
+                      if (files.isEmpty()) throw new IOException("В папке «" + dir.getName() + "» нет картинок. Файлов всего: " + (fs == null ? 0 : fs.length));
                   }
 
                   @Override public int count() { return files.size(); }
@@ -1054,6 +1054,7 @@ jobs:
           import android.os.Handler;
           import android.os.Looper;
           import android.os.SystemClock;
+          import android.provider.DocumentsContract;
           import android.provider.OpenableColumns;
           import android.text.InputType;
           import android.text.TextUtils;
@@ -1179,7 +1180,7 @@ jobs:
                   root.addView(queryLine);
                   root.addView(button("＋   Новая папка с картинками", new View.OnClickListener() { @Override public void onClick(View v) { newFolderDialog(); } }));
                   root.addView(button("📄   Открыть файл (PDF, CBZ, ZIP)", new View.OnClickListener() { @Override public void onClick(View v) { pickFile(); } }));
-                  root.addView(button("📚   Папка с главами (например Download/Telegram)", new View.OnClickListener() { @Override public void onClick(View v) { pickLibrary(); } }));
+                  root.addView(button("📚   Выбрать папку с главами (любая папка телефона)", new View.OnClickListener() { @Override public void onClick(View v) { pickLibrary(); } }));
                   libraryTitle = text("", 20, true);
                   root.addView(libraryTitle);
                   gridBox = new LinearLayout(this);
@@ -1501,7 +1502,10 @@ jobs:
                   labels.add("Выбрать обложку (фото)");
                   labels.add("Изменить название");
                   labels.add("Вернуть автообложку");
-                  if (local) labels.add("Добавить картинки в папку");
+                  if (local) {
+                      labels.add("Добавить картинки в папку");
+                      labels.add("Удалить папку");
+                  }
                   new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                           .setTitle(titleOf(it))
                           .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
@@ -1511,9 +1515,11 @@ jobs:
                                   else if (which == 2) {
                                       metaPut(it.key, "cover", null);
                                       renderGrid();
-                                  } else {
+                                  } else if (which == 3) {
                                       importDir = new File(it.uri.getPath());
                                       pickImages();
+                                  } else {
+                                      deleteShelf(it);
                                   }
                               }
                           })
@@ -1588,11 +1594,16 @@ jobs:
                       uris.add(data.getData());
                   }
                   final File dir = importDir;
-                  if (dir == null || uris.isEmpty()) return;
+                  if (dir == null) return;
+                  if (uris.isEmpty()) {
+                      Toast.makeText(this, "Картинки не выбраны", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
                   new Thread(new Runnable() {
                       @Override
                       public void run() {
                           int copied = 0;
+                          String lastError = "";
                           for (Uri u : uris) {
                               try {
                                   String name = displayNameOf(u);
@@ -1600,26 +1611,83 @@ jobs:
                                   int idx = dir.listFiles() == null ? 0 : dir.listFiles().length;
                                   File f = new File(dir, String.format(Locale.ROOT, "%04d%s", idx, ext));
                                   InputStream in = getContentResolver().openInputStream(u);
-                                  if (in == null) continue;
+                                  if (in == null) {
+                                      lastError = "файл не открылся";
+                                      continue;
+                                  }
                                   FileOutputStream out = new FileOutputStream(f);
-                                  byte[] buf = new byte[65536];
-                                  int r;
-                                  while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
-                                  out.close();
-                                  in.close();
+                                  try {
+                                      byte[] buf = new byte[65536];
+                                      int r;
+                                      while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+                                  } finally {
+                                      out.close();
+                                      in.close();
+                                  }
                                   copied++;
-                              } catch (IOException ignored) {
+                              } catch (Exception e) {
+                                  lastError = e.toString();
                               }
                           }
                           final int n = copied;
+                          final int total = uris.size();
+                          final String err = lastError;
                           main.post(new Runnable() {
                               @Override public void run() {
-                                  Toast.makeText(MainActivity.this, "Добавлено страниц: " + n, Toast.LENGTH_SHORT).show();
+                                  String msg = "Скопировано " + n + " из " + total;
+                                  if (n == 0 && !err.isEmpty()) msg += ": " + err;
+                                  Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
                                   if (!isDestroyed()) loadAll();
                               }
                           });
                       }
                   }).start();
+              }
+
+              /** Удаляет папку, которую сделали в приложении: картинки, обложку, название и статус. */
+              private void deleteShelf(final Item it) {
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Удалить папку «" + titleOf(it) + "»?")
+                          .setMessage("Картинки внутри приложения удалятся. Файлы в телефоне не трогаются.")
+                          .setPositiveButton("Удалить", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  String cover = metaGet(it.key).optString("cover", "");
+                                  if (!cover.isEmpty()) new File(coverDir(), cover).delete();
+                                  new File(coverDir(), autoName(it.key)).delete();
+                                  deleteTree(new File(it.uri.getPath()));
+                                  metaRemoveKey(it.key);
+                                  removeStatus(MainActivity.this, it.key);
+                                  thumbQueued.remove(it.key);
+                                  focus = 0;
+                                  loadAll();
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              private void deleteTree(File f) {
+                  File[] kids = f.listFiles();
+                  if (kids != null) {
+                      for (File k : kids) deleteTree(k);
+                  }
+                  f.delete();
+              }
+
+              private void metaRemoveKey(String key) {
+                  JSONObject all = metaAll();
+                  all.remove(key);
+                  prefs().edit().putString("meta", all.toString()).apply();
+              }
+
+              static void removeStatus(Context c, String key) {
+                  SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  try {
+                      JSONObject m = new JSONObject(p.getString("status", "{}"));
+                      m.remove(key);
+                      p.edit().putString("status", m.toString()).apply();
+                  } catch (JSONException ignored) {
+                  }
               }
 
               private String displayNameOf(Uri u) {
@@ -1778,7 +1846,10 @@ jobs:
               }
 
               private void pickLibrary() {
-                  startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_LIBRARY);
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                  i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                          DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:"));
+                  startActivityForResult(i, REQ_LIBRARY);
               }
 
               @Override
