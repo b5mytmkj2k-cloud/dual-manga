@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 14
-                  versionName '1.13'
+                  versionCode 15
+                  versionName '1.14'
               }
 
               signingConfigs {
@@ -1048,15 +1048,18 @@ jobs:
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
                   ScrollView sv = new ScrollView(this);
-                  sv.setBackgroundColor(0xFF121218);
+                  sv.setBackgroundColor(0xFF060A08);
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
                   int pad = dp(24);
                   root.setPadding(pad, pad, pad, pad);
                   sv.addView(root);
 
-                  root.addView(text("Dual Manga", 28, true));
-                  root.addView(text("Читалка манги сразу на два экрана AYN Thor", 15, false));
+                  root.addView(text("DUAL_MANGA", 28, true));
+                  root.addView(text("слой 01 // подключено · читалка на два экрана AYN Thor", 14, false));
+                  TextView motto = text("Present Day, Present Time.", 14, false);
+                  motto.setTextColor(0xFFFF5FA2);
+                  root.addView(motto);
                   root.addView(button("📄   Открыть файл (PDF, CBZ, ZIP)", new View.OnClickListener() { @Override public void onClick(View v) { pickFile(); } }));
                   root.addView(button("📚   Папка с главами (например Download/Telegram)", new View.OnClickListener() { @Override public void onClick(View v) { pickLibrary(); } }));
                   root.addView(button("📁   Открыть папку с картинками", new View.OnClickListener() { @Override public void onClick(View v) { pickFolder(); } }));
@@ -1202,8 +1205,8 @@ jobs:
                   TextView t = new TextView(this);
                   t.setText(s);
                   t.setTextSize(sp);
-                  t.setTextColor(bold ? Color.WHITE : 0xFFBBBBCC);
-                  if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+                  t.setTextColor(bold ? 0xFF5CFFA0 : 0xFFA8E8C0);
+                  t.setTypeface(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL);
                   LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                   lp.topMargin = dp(bold ? 20 : 8);
@@ -1215,7 +1218,14 @@ jobs:
                   Button b = new Button(this);
                   b.setText(label);
                   b.setAllCaps(false);
-                  b.setTextSize(17);
+                  b.setTextSize(16);
+                  b.setTextColor(0xFFD8FFE6);
+                  b.setTypeface(Typeface.MONOSPACE);
+                  android.graphics.drawable.GradientDrawable box = new android.graphics.drawable.GradientDrawable();
+                  box.setColor(0xFF0C1712);
+                  box.setStroke(dp(1), 0xFF2F6B4C);
+                  box.setCornerRadius(dp(3));
+                  b.setBackground(box);
                   b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                   b.setOnClickListener(l);
                   LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1249,6 +1259,7 @@ jobs:
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
+          import android.os.SystemClock;
           import android.text.InputType;
           import android.util.LruCache;
           import android.view.Display;
@@ -1349,6 +1360,8 @@ jobs:
               private boolean zoomShown;
               private boolean wasMoving;
               private long lastFrame;
+              private float hatX, hatY;        // последнее положение крестовины
+              private long lastDpadMs;         // защита от двойного шага (клавиша и hat-событие одновременно)
 
               private final Runnable hideInfo = new Runnable() {
                   @Override public void run() { info.setVisibility(View.GONE); }
@@ -1526,9 +1539,10 @@ jobs:
 
               private TextView label(int p) {
                   TextView t = new TextView(this);
-                  t.setTextColor(Color.WHITE);
+                  t.setTextColor(0xFF5CFFA0);
+                  t.setTypeface(android.graphics.Typeface.MONOSPACE);
                   t.setTextSize(14);
-                  t.setBackgroundColor(0xAA000000);
+                  t.setBackgroundColor(0x66040806);
                   t.setPadding(p * 2, p, p * 2, p);
                   return t;
               }
@@ -2221,20 +2235,47 @@ jobs:
                   requestFrame();
               }
 
+              /** Шаг по крестовине с защитой от двойного срабатывания (клавиша DPAD и hat-событие). */
+              private void dpadNav(int dir) {
+                  long now = SystemClock.uptimeMillis();
+                  if (now - lastDpadMs < 120) return;
+                  lastDpadMs = now;
+                  if (dir > 0) next(); else prev();
+              }
+
+              private static boolean isDpadKey(int code) {
+                  return code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                          || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+              }
+
               @Override
               public boolean dispatchGenericMotionEvent(MotionEvent ev) {
-                  if (ev.getAction() == MotionEvent.ACTION_MOVE
-                          && (ev.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
-                      lAxis = ev.getAxisValue(MotionEvent.AXIS_Y);
-                      float ry = ev.getAxisValue(MotionEvent.AXIS_RY);
-                      float rz = ev.getAxisValue(MotionEvent.AXIS_RZ);
-                      rAxis = Math.abs(rz) >= Math.abs(ry) ? rz : ry;
-                      if (mode == MODE_STRIP && (Math.abs(lAxis) > DEAD || Math.abs(rAxis) > DEAD || zoomShown || wasMoving)) {
-                          requestFrame();
-                      }
-                      return true;
+                  if (ev.getAction() != MotionEvent.ACTION_MOVE
+                          || (ev.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) {
+                      return super.dispatchGenericMotionEvent(ev);
                   }
-                  return super.dispatchGenericMotionEvent(ev);
+                  // крестовина приходит как hat-оси: обрабатываем здесь и систему не пускаем
+                  float hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X);
+                  float hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y);
+                  if (hx != hatX) {
+                      hatX = hx;
+                      if (hx > 0.5f) dpadNav(1); else if (hx < -0.5f) dpadNav(-1);
+                  }
+                  if (hy != hatY) {
+                      hatY = hy;
+                      if (hy > 0.5f) dpadNav(1); else if (hy < -0.5f) dpadNav(-1);
+                  }
+                  if (hx != 0 || hy != 0) return true;
+
+                  // левый стик — прокрутка, правый — зум
+                  lAxis = ev.getAxisValue(MotionEvent.AXIS_Y);
+                  float ry = ev.getAxisValue(MotionEvent.AXIS_RY);
+                  float rz = ev.getAxisValue(MotionEvent.AXIS_RZ);
+                  rAxis = Math.abs(rz) >= Math.abs(ry) ? rz : ry;
+                  if (mode == MODE_STRIP && (Math.abs(lAxis) > DEAD || Math.abs(rAxis) > DEAD || zoomShown || wasMoving)) {
+                      requestFrame();
+                  }
+                  return true;
               }
 
               // ---------- навигация ----------
@@ -2363,6 +2404,10 @@ jobs:
                   if (leaving) return true;
                   if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
                   if (Math.abs(action) > 1 && e.getRepeatCount() > 0) return true;
+                  if ((action == 1 || action == -1) && isDpadKey(e.getKeyCode())) {
+                      dpadNav(action);
+                      return true;
+                  }
                   switch (action) {
                       case 1: next(); break;
                       case -1: prev(); break;
