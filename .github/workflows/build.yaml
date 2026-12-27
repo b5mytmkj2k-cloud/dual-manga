@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 18
-                  versionName '1.17'
+                  versionCode 19
+                  versionName '1.18'
               }
 
               signingConfigs {
@@ -211,7 +211,20 @@ jobs:
 
               static PageSource open(Context ctx, Uri uri, String kind) throws IOException {
                   ContentResolver cr = ctx.getContentResolver();
-                  if ("local".equals(kind)) return new LocalFolderSource(new java.io.File(uri.getPath()));
+                  if ("local".equals(kind)) {
+                      // папка полки: картинки или один файл книги (PDF/CBZ/ZIP) внутри
+                      java.io.File dir = new java.io.File(uri.getPath());
+                      java.io.File[] fs = dir.listFiles();
+                      if (fs != null) {
+                          for (java.io.File f : fs) {
+                              if (f.isFile() && isImage(f.getName())) return new LocalFolderSource(dir);
+                          }
+                          for (java.io.File f : fs) {
+                              if (f.isFile() && isBook(f.getName())) return open(ctx, Uri.fromFile(f), "file");
+                          }
+                      }
+                      return new LocalFolderSource(dir);
+                  }
                   if ("folder".equals(kind)) return new FolderSource(cr, uri);
                   String magic = sniff(cr, uri);
                   if ("pdf".equals(magic)) return new PdfSource(cr, uri);
@@ -703,7 +716,7 @@ jobs:
                               return naturalCompare(a.getName(), b.getName());
                           }
                       });
-                      if (files.isEmpty()) throw new IOException("В папке «" + dir.getName() + "» нет картинок. Файлов всего: " + (fs == null ? 0 : fs.length));
+                      if (files.isEmpty()) throw new IOException("В папке «" + dir.getName() + "» нет картинок и PDF/CBZ/ZIP. Файлов всего: " + (fs == null ? 0 : fs.length));
                   }
 
                   @Override public int count() { return files.size(); }
@@ -1575,10 +1588,14 @@ jobs:
                           .show();
               }
 
+              /** Картинки или книгу (PDF/CBZ/ZIP) для папки полки. */
               private void pickImages() {
                   Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                   i.addCategory(Intent.CATEGORY_OPENABLE);
-                  i.setType("image/*");
+                  i.setType("*/*");
+                  i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                          "image/*", "application/pdf", "application/zip",
+                          "application/x-cbz", "application/vnd.comicbook+zip"});
                   i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                   startActivityForResult(i, REQ_IMPORT);
               }
