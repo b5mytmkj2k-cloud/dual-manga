@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 19
-                  versionName '1.18'
+                  versionCode 20
+                  versionName '1.19'
               }
 
               signingConfigs {
@@ -1070,6 +1070,7 @@ jobs:
           import android.provider.DocumentsContract;
           import android.provider.OpenableColumns;
           import android.text.InputType;
+          import android.util.LruCache;
           import android.text.TextUtils;
           import android.view.Gravity;
           import android.view.InputDevice;
@@ -1079,6 +1080,7 @@ jobs:
           import android.view.ViewGroup;
           import android.widget.Button;
           import android.widget.EditText;
+          import android.widget.FrameLayout;
           import android.widget.ImageView;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
@@ -1090,6 +1092,8 @@ jobs:
           import java.io.IOException;
           import java.io.InputStream;
           import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
           import java.util.HashSet;
           import java.util.List;
           import java.util.Locale;
@@ -1517,6 +1521,7 @@ jobs:
                   labels.add("Вернуть автообложку");
                   if (local) {
                       labels.add("Добавить картинки в папку");
+                      labels.add("Страницы: просмотр и удаление");
                       labels.add("Удалить папку");
                   }
                   new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -1531,6 +1536,8 @@ jobs:
                                   } else if (which == 3) {
                                       importDir = new File(it.uri.getPath());
                                       pickImages();
+                                  } else if (which == 4) {
+                                      showPages(it);
                                   } else {
                                       deleteShelf(it);
                                   }
@@ -1625,8 +1632,7 @@ jobs:
                               try {
                                   String name = displayNameOf(u);
                                   String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT) : ".jpg";
-                                  int idx = dir.listFiles() == null ? 0 : dir.listFiles().length;
-                                  File f = new File(dir, String.format(Locale.ROOT, "%04d%s", idx, ext));
+                                  File f = new File(dir, nextName(dir, ext));
                                   InputStream in = getContentResolver().openInputStream(u);
                                   if (in == null) {
                                       lastError = "файл не открылся";
@@ -1797,6 +1803,7 @@ jobs:
               @Override
               public boolean dispatchKeyEvent(KeyEvent e) {
                   if (e.getAction() != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(e);
+                  if (inPages) return pagesKey(e);
                   switch (e.getKeyCode()) {
                       case KeyEvent.KEYCODE_DPAD_LEFT:
                           navDpad(-1, 0);
@@ -1831,7 +1838,7 @@ jobs:
                   long now = SystemClock.uptimeMillis();
                   if (now - lastNavMs < 120) return;
                   lastNavMs = now;
-                  move(dx, dy);
+                  if (inPages) movePages(dx, dy); else move(dx, dy);
               }
 
               @Override
@@ -1851,6 +1858,309 @@ jobs:
                       if (hy > 0.5f) navDpad(0, 1); else if (hy < -0.5f) navDpad(0, -1);
                   }
                   return true;
+              }
+
+              // ---------- страницы папки: просмотр и удаление ----------
+
+              private boolean inPages;
+              private Item pagesItem;
+              private final List<File> pageFiles = new ArrayList<File>();
+              private final Set<Integer> selected = new HashSet<Integer>();
+              private final List<View> pageCells = new ArrayList<View>();
+              private LinearLayout pagesRoot;
+              private LinearLayout pagesGrid;
+              private TextView pagesTitle;
+              private int pFocus;
+              private int pCols = 4;
+              private int pCellW;
+              private LruCache<String, Bitmap> thumbCache;
+              private final ExecutorService thumbPool = Executors.newFixedThreadPool(2);
+
+              /** Картинки папки по имени, без книг. */
+              private List<File> imageFilesOf(File dir) {
+                  List<File> out = new ArrayList<File>();
+                  File[] fs = dir.listFiles();
+                  if (fs != null) {
+                      for (File f : fs) {
+                          if (f.isFile() && Sources.isImage(f.getName())) out.add(f);
+                      }
+                  }
+                  Collections.sort(out, new Comparator<File>() {
+                      @Override public int compare(File a, File b) {
+                          return Sources.naturalCompare(a.getName(), b.getName());
+                      }
+                  });
+                  return out;
+              }
+
+              /** Имя файла, которого ещё нет в папке (чтобы не перезаписать страницы). */
+              private String nextName(File dir, String ext) {
+                  int n = dir.list() == null ? 0 : dir.list().length;
+                  String name;
+                  do {
+                      name = String.format(Locale.ROOT, "%05d%s", n, ext);
+                      n++;
+                  } while (new File(dir, name).exists());
+                  return name;
+              }
+
+              private void showPages(Item it) {
+                  List<File> files = imageFilesOf(new File(it.uri.getPath()));
+                  if (files.isEmpty()) {
+                      Toast.makeText(this, "В этой папке нет картинок (это книга или пустая папка)", Toast.LENGTH_LONG).show();
+                      return;
+                  }
+                  if (thumbCache == null) {
+                      int kb = (int) (Runtime.getRuntime().maxMemory() / 1024 / 8);
+                      thumbCache = new LruCache<String, Bitmap>(kb) {
+                          @Override protected int sizeOf(String k, Bitmap b) {
+                              return b.getByteCount() / 1024;
+                          }
+                      };
+                  }
+                  pagesItem = it;
+                  pageFiles.clear();
+                  pageFiles.addAll(files);
+                  selected.clear();
+                  pFocus = 0;
+                  inPages = true;
+
+                  pagesRoot = new LinearLayout(this);
+                  pagesRoot.setOrientation(LinearLayout.VERTICAL);
+                  pagesRoot.setBackgroundColor(0xFF060A08);
+                  int pad = dp(12);
+                  pagesRoot.setPadding(pad, pad, pad, pad);
+                  pagesTitle = text("", 16, true);
+                  pagesRoot.addView(pagesTitle);
+                  pagesRoot.addView(text("A — выбрать · X — удалить выбранные · Y — все / снять · B — назад", 12, false));
+                  ScrollView sv = new ScrollView(this);
+                  pagesGrid = new LinearLayout(this);
+                  pagesGrid.setOrientation(LinearLayout.VERTICAL);
+                  sv.addView(pagesGrid);
+                  pagesRoot.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                  setContentView(pagesRoot);
+                  renderPages();
+              }
+
+              private void renderPages() {
+                  pagesGrid.removeAllViews();
+                  pageCells.clear();
+                  int screen = getResources().getDisplayMetrics().widthPixels;
+                  pCols = Math.max(3, (screen - dp(24)) / dp(130));
+                  pCellW = (screen - dp(24)) / pCols - dp(8);
+                  LinearLayout row = null;
+                  for (int i = 0; i < pageFiles.size(); i++) {
+                      if (i % pCols == 0) {
+                          row = new LinearLayout(this);
+                          row.setOrientation(LinearLayout.HORIZONTAL);
+                          pagesGrid.addView(row);
+                      }
+                      View cell = pageCell(i);
+                      row.addView(cell);
+                      pageCells.add(cell);
+                  }
+                  updatePageSelection();
+              }
+
+              private View pageCell(final int i) {
+                  final File f = pageFiles.get(i);
+                  FrameLayout cell = new FrameLayout(this);
+                  cell.setPadding(dp(3), dp(3), dp(3), dp(3));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(pCellW, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+                  cell.setLayoutParams(lp);
+
+                  ImageView iv = new ImageView(this);
+                  iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                  iv.setBackgroundColor(0xFF0C1712);
+                  iv.setTag(f.getPath());
+                  cell.addView(iv, new FrameLayout.LayoutParams(pCellW - dp(6), (int) ((pCellW - dp(6)) * 1.45f)));
+                  loadThumb(iv, f.getPath());
+
+                  TextView num = new TextView(this);
+                  num.setText(String.format(Locale.ROOT, "%03d", i + 1));
+                  num.setTextColor(0xFFD8FFE6);
+                  num.setTypeface(Typeface.MONOSPACE);
+                  num.setTextSize(12);
+                  num.setBackgroundColor(0x99040806);
+                  num.setPadding(dp(4), dp(2), dp(4), dp(2));
+                  cell.addView(num, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START));
+
+                  TextView check = new TextView(this);
+                  check.setText("✓");
+                  check.setTextSize(22);
+                  check.setTextColor(0xFFFF5FA2);
+                  check.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                  check.setVisibility(View.GONE);
+                  cell.addView(check, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
+                  cell.setTag(check);
+
+                  cell.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          togglePage(i);
+                      }
+                  });
+                  return cell;
+              }
+
+              /** Рамка: розовая — выбрана, зелёная — текущая. Галочка на выбранных. */
+              private void updatePageSelection() {
+                  for (int i = 0; i < pageCells.size(); i++) {
+                      View cell = pageCells.get(i);
+                      boolean sel = selected.contains(i);
+                      boolean foc = i == pFocus;
+                      GradientDrawable box = new GradientDrawable();
+                      box.setColor(0xFF060A08);
+                      box.setStroke(dp(sel || foc ? 3 : 0), sel ? 0xFFFF5FA2 : 0xFF5CFFA0);
+                      cell.setBackground(box);
+                      Object tag = cell.getTag();
+                      if (tag instanceof TextView) ((TextView) tag).setVisibility(sel ? View.VISIBLE : View.GONE);
+                  }
+                  pagesTitle.setText(titleOf(pagesItem) + "  ·  страниц: " + pageFiles.size() + "  ·  выбрано: " + selected.size());
+                  if (pFocus < pageCells.size()) {
+                      View v = pageCells.get(pFocus);
+                      v.requestRectangleOnScreen(new Rect(0, 0, v.getWidth(), v.getHeight()), false);
+                  }
+              }
+
+              private void loadThumb(final ImageView iv, final String path) {
+                  Bitmap cached = thumbCache.get(path);
+                  if (cached != null) {
+                      iv.setImageBitmap(cached);
+                      return;
+                  }
+                  thumbPool.execute(new Runnable() {
+                      @Override public void run() {
+                          final Bitmap b = makeThumb(path);
+                          if (b != null) thumbCache.put(path, b);
+                          main.post(new Runnable() {
+                              @Override public void run() {
+                                  if (b != null && path.equals(iv.getTag())) iv.setImageBitmap(b);
+                              }
+                          });
+                      }
+                  });
+              }
+
+              private Bitmap makeThumb(String path) {
+                  try {
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      o.inJustDecodeBounds = true;
+                      BitmapFactory.decodeFile(path, o);
+                      int s = 1;
+                      while (o.outWidth / s > 240 || o.outHeight / s > 340) s *= 2;
+                      BitmapFactory.Options o2 = new BitmapFactory.Options();
+                      o2.inSampleSize = s;
+                      return BitmapFactory.decodeFile(path, o2);
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              private void movePages(int dx, int dy) {
+                  if (pageFiles.isEmpty()) return;
+                  int nf = pFocus + dx + dy * pCols;
+                  if (nf < 0) nf = 0;
+                  if (nf >= pageFiles.size()) nf = pageFiles.size() - 1;
+                  if (nf != pFocus) {
+                      pFocus = nf;
+                      updatePageSelection();
+                  }
+              }
+
+              private void togglePage(int i) {
+                  if (selected.contains(i)) selected.remove(i);
+                  else selected.add(i);
+                  pFocus = i;
+                  updatePageSelection();
+              }
+
+              private void toggleAll() {
+                  if (selected.size() == pageFiles.size()) {
+                      selected.clear();
+                  } else {
+                      for (int i = 0; i < pageFiles.size(); i++) selected.add(i);
+                  }
+                  updatePageSelection();
+              }
+
+              private boolean pagesKey(KeyEvent e) {
+                  switch (e.getKeyCode()) {
+                      case KeyEvent.KEYCODE_DPAD_LEFT:
+                          navDpad(-1, 0);
+                          return true;
+                      case KeyEvent.KEYCODE_DPAD_RIGHT:
+                          navDpad(1, 0);
+                          return true;
+                      case KeyEvent.KEYCODE_DPAD_UP:
+                          navDpad(0, -1);
+                          return true;
+                      case KeyEvent.KEYCODE_DPAD_DOWN:
+                          navDpad(0, 1);
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_A:
+                      case KeyEvent.KEYCODE_DPAD_CENTER:
+                      case KeyEvent.KEYCODE_ENTER:
+                          if (e.getRepeatCount() == 0) togglePage(pFocus);
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_X:
+                          if (e.getRepeatCount() == 0) deleteSelected();
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_Y:
+                          if (e.getRepeatCount() == 0) toggleAll();
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_B:
+                      case KeyEvent.KEYCODE_BACK:
+                          if (e.getRepeatCount() == 0) showShelf();
+                          return true;
+                      default:
+                          return super.dispatchKeyEvent(e);
+                  }
+              }
+
+              /** Удаляет выбранные страницы (если ничего не выбрано — текущую). */
+              private void deleteSelected() {
+                  final List<Integer> idx = new ArrayList<Integer>(selected);
+                  if (idx.isEmpty() && pFocus < pageFiles.size()) idx.add(pFocus);
+                  if (idx.isEmpty()) return;
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Удалить страниц: " + idx.size() + "?")
+                          .setMessage("Картинки удалятся из приложения. Файлы в телефоне не трогаются.")
+                          .setPositiveButton("Удалить", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  int removed = 0;
+                                  for (int i : idx) {
+                                      File f = pageFiles.get(i);
+                                      if (f.delete()) removed++;
+                                      thumbCache.remove(f.getPath());
+                                  }
+                                  new File(coverDir(), autoName(pagesItem.key)).delete();
+                                  thumbQueued.remove(pagesItem.key);
+                                  pageFiles.clear();
+                                  pageFiles.addAll(imageFilesOf(new File(pagesItem.uri.getPath())));
+                                  selected.clear();
+                                  if (pFocus >= pageFiles.size()) pFocus = Math.max(0, pageFiles.size() - 1);
+                                  renderPages();
+                                  Toast.makeText(MainActivity.this, "Удалено: " + removed, Toast.LENGTH_SHORT).show();
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              private void showShelf() {
+                  inPages = false;
+                  pagesRoot = null;
+                  setContentView(scroll);
+                  loadAll();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (inPages) showShelf();
+                  else super.onBackPressed();
               }
 
               // ---------- выбор файлов ----------
