@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 20
-                  versionName '1.19'
+                  versionCode 21
+                  versionName '1.20'
               }
 
               signingConfigs {
@@ -288,6 +288,33 @@ jobs:
                       this.name = name;
                       this.uri = uri;
                   }
+              }
+
+              /** Книги (PDF/CBZ/ZIP) в папке полки — главы серии, по порядку имён. */
+              static List<java.io.File> bookFilesOf(java.io.File dir) {
+                  List<java.io.File> out = new ArrayList<>();
+                  java.io.File[] fs = dir.listFiles();
+                  if (fs != null) {
+                      for (java.io.File f : fs) {
+                          if (f.isFile() && isBook(f.getName())) out.add(f);
+                      }
+                  }
+                  Collections.sort(out, new java.util.Comparator<java.io.File>() {
+                      @Override public int compare(java.io.File a, java.io.File b) {
+                          return naturalCompare(a.getName(), b.getName());
+                      }
+                  });
+                  return out;
+              }
+
+              static boolean hasImages(java.io.File dir) {
+                  java.io.File[] fs = dir.listFiles();
+                  if (fs != null) {
+                      for (java.io.File f : fs) {
+                          if (f.isFile() && isImage(f.getName())) return true;
+                      }
+                  }
+                  return false;
               }
 
               static boolean isBook(String name) {
@@ -1174,6 +1201,7 @@ jobs:
               private String coverTargetKey;
               private File importDir;
               private long lastNavMs;
+              private final Set<String> marked = new HashSet<String>();
               private float hatX, hatY;
 
               @Override
@@ -1396,7 +1424,8 @@ jobs:
                       GradientDrawable box = new GradientDrawable();
                       box.setColor(0xFF0C1712);
                       boolean sel = i == focus;
-                      box.setStroke(dp(sel ? 3 : 1), sel ? 0xFFFF5FA2 : 0xFF2F6B4C);
+                      boolean mk = i < items.size() && marked.contains(items.get(i).key);
+                      box.setStroke(dp(sel || mk ? 3 : 1), mk ? 0xFFFFD35C : (sel ? 0xFFFF5FA2 : 0xFF2F6B4C));
                       box.setCornerRadius(dp(3));
                       cards.get(i).setBackground(box);
                   }
@@ -1828,6 +1857,12 @@ jobs:
                       case KeyEvent.KEYCODE_BUTTON_Y:
                           if (e.getRepeatCount() == 0) searchDialog();
                           return true;
+                      case KeyEvent.KEYCODE_BUTTON_SELECT:
+                          if (e.getRepeatCount() == 0 && focus < items.size()) toggleMark(items.get(focus));
+                          return true;
+                      case KeyEvent.KEYCODE_BUTTON_START:
+                          if (e.getRepeatCount() == 0) addMarkedDialog();
+                          return true;
                       default:
                           return super.dispatchKeyEvent(e);
                   }
@@ -2163,6 +2198,107 @@ jobs:
                   else super.onBackPressed();
               }
 
+              // ---------- несколько книг сразу: отметка и добавление в папку ----------
+
+              private void toggleMark(Item it) {
+                  if (!"file".equals(it.kind)) {
+                      Toast.makeText(this, "Отмечать можно только книги (PDF, CBZ, ZIP)", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  if (marked.contains(it.key)) marked.remove(it.key);
+                  else marked.add(it.key);
+                  Toast.makeText(this, "Отмечено: " + marked.size() + "  (START — добавить в папку)", Toast.LENGTH_SHORT).show();
+                  updateFocus();
+              }
+
+              private void addMarkedDialog() {
+                  if (marked.isEmpty()) {
+                      Toast.makeText(this, "Сначала отметь книги кнопкой SELECT", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  final List<Item> chosen = new ArrayList<Item>();
+                  for (Item it : all) {
+                      if (marked.contains(it.key)) chosen.add(it);
+                  }
+                  final List<Item> folders = shelfItems();
+                  String[] labels = new String[folders.size() + 1];
+                  for (int i = 0; i < folders.size(); i++) labels[i] = "📁 " + titleOf(folders.get(i));
+                  labels[folders.size()] = "＋ Новая папка (серия)";
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Добавить в папку: " + chosen.size() + " шт.")
+                          .setItems(labels, new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int which) {
+                                  File dir;
+                                  if (which < folders.size()) {
+                                      dir = new File(folders.get(which).uri.getPath());
+                                  } else {
+                                      dir = new File(shelfDir(), "b" + System.currentTimeMillis());
+                                      dir.mkdirs();
+                                      String t = titleOf(chosen.get(0));
+                                      int dot = t.lastIndexOf('.');
+                                      if (dot > 0) t = t.substring(0, dot);
+                                      metaPut(Uri.fromFile(dir).toString(), "title", t);
+                                  }
+                                  copyBooksInto(dir, chosen);
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              /** Копирует книги в папку серии в порядке отметок; дубли по имени пропускаются. */
+              private void copyBooksInto(final File dir, final List<Item> books) {
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          int copied = 0;
+                          int skipped = 0;
+                          String err = "";
+                          for (Item it : books) {
+                              try {
+                                  String name = displayNameOf(it.uri);
+                                  File f = new File(dir, name);
+                                  if (f.exists()) {
+                                      skipped++;
+                                      continue;
+                                  }
+                                  InputStream in = getContentResolver().openInputStream(it.uri);
+                                  if (in == null) {
+                                      err = "файл не открылся";
+                                      continue;
+                                  }
+                                  FileOutputStream out = new FileOutputStream(f);
+                                  try {
+                                      byte[] buf = new byte[65536];
+                                      int r;
+                                      while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+                                  } finally {
+                                      out.close();
+                                      in.close();
+                                  }
+                                  copied++;
+                              } catch (Exception e) {
+                                  err = e.toString();
+                              }
+                          }
+                          final int n = copied;
+                          final int sk = skipped;
+                          final int total = books.size();
+                          final String fe = err;
+                          main.post(new Runnable() {
+                              @Override public void run() {
+                                  String msg = "Добавлено глав: " + n + " из " + total;
+                                  if (sk > 0) msg += ", уже были: " + sk;
+                                  if (!fe.isEmpty()) msg += " (" + fe + ")";
+                                  Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                                  marked.clear();
+                                  if (!isDestroyed()) loadAll();
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
               // ---------- выбор файлов ----------
 
               private void pickFile() {
@@ -2412,6 +2548,8 @@ jobs:
               private int mode;
               private int step;
               private volatile int generation;
+              private boolean seriesMode;
+              private String statusKey;
 
               // состояние ленты
               private float zoom = 1f;
@@ -2558,7 +2696,37 @@ jobs:
               }
 
               /** Фоновое открытие книги. bookId отсекает результаты предыдущей главы. */
-              private void startOpen(final Uri u, final String k) {
+              private void startOpen(Uri u0, String k0) {
+                  Uri u = u0;
+                  String k = k0;
+                  if ("local".equals(k0)) {
+                      java.io.File dir = new java.io.File(u0.getPath());
+                      List<java.io.File> books = Sources.bookFilesOf(dir);
+                      if (!Sources.hasImages(dir) && !books.isEmpty()) {
+                          // папка с главами: серия. Открываем первую непрочитанную главу
+                          seriesMode = true;
+                          statusKey = u0.toString();
+                          siblings = new ArrayList<Sources.Entry>();
+                          for (java.io.File b : books) siblings.add(new Sources.Entry(b.getName(), Uri.fromFile(b)));
+                          int start = 0;
+                          for (int i = 0; i < siblings.size(); i++) {
+                              if (!"read".equals(MainActivity.statusOf(this, siblings.get(i).uri.toString()))) {
+                                  start = i;
+                                  break;
+                              }
+                          }
+                          sibIndex = start;
+                          u = siblings.get(start).uri;
+                          uri = u;
+                          k = "file";
+                      }
+                  } else if (!seriesMode) {
+                      statusKey = null;
+                  }
+                  startOpenRaw(u, k);
+              }
+
+              private void startOpenRaw(final Uri u, final String k) {
                   final int id = ++bookId;
                   final Uri tree = treeUri != null ? treeUri : libraryUri();
                   submit(new Runnable() {
@@ -2710,8 +2878,9 @@ jobs:
                   posKey = persisted ? "pos:" + uri : "pos:name:" + name + ":" + raw.count();
                   findSiblings(sib, name, tree);
                   if (persisted) MainActivity.addRecent(this, uri.toString(), kind, name);
-                  if (persisted && !"read".equals(MainActivity.statusOf(this, uri.toString()))) {
-                      MainActivity.setStatus(this, uri.toString(), "reading");
+                  String sk = statusKey != null ? statusKey : uri.toString();
+                  if (persisted && !"read".equals(MainActivity.statusOf(this, sk))) {
+                      MainActivity.setStatus(this, sk, "reading");
                   }
                   syncBottom();
                   zoom = clampZoom(prefs.getFloat("szoom:" + posKey, 1f));
@@ -3377,7 +3546,7 @@ jobs:
               /** Открыть следующую (dir = 1) или предыдущую (dir = -1) главу из той же папки. */
               private boolean openSibling(int dir) {
                   if (leaving) return true;
-                  if (siblings == null || sibIndex < 0 || treeUri == null) return false;
+                  if (siblings == null || sibIndex < 0) return false;
                   int j = sibIndex + dir;
                   if (j < 0 || j >= siblings.size()) {
                       showInfo(dir > 0 ? "Это последняя глава в папке" : "Это первая глава в папке", true);
@@ -3397,7 +3566,14 @@ jobs:
 
               /** Главу дочитали до конца — статус «прочитано». */
               private void markRead() {
-                  if (persisted && uri != null) MainActivity.setStatus(this, uri.toString(), "read");
+                  if (!persisted || uri == null) return;
+                  if (seriesMode && siblings != null) {
+                      // серия: «прочитано» только после последней главы, до этого «не дочитано»
+                      boolean last = sibIndex >= siblings.size() - 1;
+                      MainActivity.setStatus(this, statusKey != null ? statusKey : uri.toString(), last ? "read" : "reading");
+                  } else {
+                      MainActivity.setStatus(this, uri.toString(), "read");
+                  }
               }
 
               private void goTo(int p) {
