@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 6
-                  versionName '1.5'
+                  versionCode 7
+                  versionName '1.6'
               }
 
               signingConfigs {
@@ -119,7 +119,6 @@ jobs:
                       android:name=".ReaderActivity"
                       android:exported="true"
                       android:label="Читать в Dual Manga"
-                      android:screenOrientation="landscape"
                       android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
                       android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode">
                       <intent-filter>
@@ -939,6 +938,7 @@ jobs:
                       + "• L1, L2, ↑, ←, громкость+ — назад\n"
                       + "• Тап по нижнему экрану — дальше, по верхнему — назад\n"
                       + "• Y — режим: вертикально / книга-манга / книга-комикс\n"
+                      + "• R3 (нажать правый стик) — ориентация: ландшафт / портрет / авто\n"
                       + "• X — листать по 1 или по 2 страницы\n"
                       + "• Start или долгое нажатие на экран — меню\n"
                       + "• B — закрыть книгу\n\n"
@@ -1230,6 +1230,7 @@ jobs:
                   prefs = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
                   mode = prefs.getInt("mode", MODE_VERTICAL);
                   step = prefs.getInt("step", 2);
+                  applyOrientation();
                   int kb = (int) (Runtime.getRuntime().maxMemory() / 1024 / 4);
                   cache = new LruCache<String, Bitmap>(kb) {
                       @Override
@@ -1467,6 +1468,9 @@ jobs:
               // ---------- отрисовка ----------
 
               private int rotation() {
+                  // В портрете всегда вертикальное чтение, без поворота
+                  if (getResources().getConfiguration().orientation
+                          != android.content.res.Configuration.ORIENTATION_LANDSCAPE) return 0;
                   if (mode == MODE_MANGA) return 270;
                   if (mode == MODE_COMIC) return 90;
                   return 0;
@@ -1689,6 +1693,10 @@ jobs:
               }
 
               boolean handleKey(KeyEvent e) {
+                  if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBR) {
+                      if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) cycleOrientation();
+                      return true;
+                  }
                   int action = actionFor(e.getKeyCode());
                   if (action == 0) return false;
                   if (leaving) return true;
@@ -1720,6 +1728,7 @@ jobs:
                           step == 2 ? "Листать по 1 странице" : "Листать по 2 страницы",
                           "Сдвинуть на 1 страницу (если развороты сбились)",
                           "Перейти к странице…",
+                          orientName(orientIdx()),
                           "Закрыть книгу"
                   };
                   new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -1733,7 +1742,8 @@ jobs:
                                       else if (page > 0) goTo(page - 1);
                                       break;
                                   case 3: askPage(); break;
-                                  case 4: finish(); break;
+                                  case 4: cycleOrientation(); break;
+                                  case 5: finish(); break;
                                   default: break;
                               }
                           })
@@ -1782,6 +1792,31 @@ jobs:
                       }
                   } catch (Exception ignored) {
                   }
+              }
+
+              private int orientIdx() {
+                  return prefs.getInt("orient", 0);
+              }
+
+              /** 0 — ландшафт, 1 — портрет, 2 — авто по датчику. */
+              private void applyOrientation() {
+                  int i = orientIdx();
+                  setRequestedOrientation(i == 0 ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                          : i == 1 ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                          : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+              }
+
+              private void cycleOrientation() {
+                  int next = (orientIdx() + 1) % 3;
+                  prefs.edit().putInt("orient", next).apply();
+                  applyOrientation();
+                  showInfo(orientName(next), true);
+              }
+
+              static String orientName(int i) {
+                  if (i == 0) return "Ориентация: ландшафт";
+                  if (i == 1) return "Ориентация: портрет (вертикально)";
+                  return "Ориентация: авто (датчик)";
               }
 
               private int dp(int v) {
