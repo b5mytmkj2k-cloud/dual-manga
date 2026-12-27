@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 13
-                  versionName '1.12'
+                  versionCode 14
+                  versionName '1.13'
               }
 
               signingConfigs {
@@ -1953,6 +1953,10 @@ jobs:
                   float S = stripS();
                   float top = (float) (pos * S) + (win == 0 ? 0 : H);
                   float x0 = (vw - S) / 2f;
+                  // заполнение экрана в ленте: по ширине растягиваем на весь экран (высота задаётся зумом и прокруткой)
+                  boolean stretch = fillIdx(win == 0) != 0;
+                  float xl = stretch ? 0f : x0;
+                  float xr = stretch ? vw : x0 + S;
                   int bucket = bucketFor(S);
                   int n = yU.length - 1;
                   for (int i = 0; i < n; i++) {
@@ -1965,7 +1969,7 @@ jobs:
                       float srcTile = Math.max(1f, TILE_PX * (float) w / bucket);   // строк исходника в одном куске
                       int tiles = (int) Math.ceil(h / srcTile);
                       if (tiles <= 1) {
-                          tmpRect.set(x0, py - top, x0 + S, pb - top);
+                          tmpRect.set(xl, py - top, xr, pb - top);
                           Bitmap b = pageBitmap(i, bucket);
                           if (b != null) c.drawBitmap(b, null, tmpRect, null);
                           continue;
@@ -1976,7 +1980,7 @@ jobs:
                           float ty1 = Math.min(pb, ty0 + tileScreen);
                           if (ty1 <= top) continue;
                           if (ty0 >= top + vh) break;
-                          tmpRect.set(x0, ty0 - top, x0 + S, ty1 - top);
+                          tmpRect.set(xl, ty0 - top, xr, ty1 - top);
                           Bitmap b = tileBitmap(i, k, bucket, srcTile, w, h);
                           if (b != null) c.drawBitmap(b, null, tmpRect, null);
                       }
