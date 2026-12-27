@@ -1,0 +1,100 @@
+project:
+  name: "Dual Manga"
+  target_device: "AYN Thor Max"
+  platform: "Android"
+  language: "Java"
+  current_base_version: "1.19"
+  target_version: "1.20"
+  application_id: "com.dualmanga"
+
+instructions_for_claude:
+  role: "Продолжить разработку Android-приложения Dual Manga по предоставленному проекту."
+  primary_goal: >
+    Проверить и довести до рабочего состояния изменение, при котором внешние книги
+    можно убрать с полки приложения, не удаляя оригинальные PDF/CBZ/ZIP-файлы
+    из Download, Telegram или других папок устройства.
+  important:
+    - "Не ограничиваться редактированием YAML: нужно работать с Java-исходниками Android-проекта."
+    - "Не выдавать APK 1.19 за APK 1.20."
+    - "Не утверждать, что APK собран или протестирован, пока сборка и проверки реально не выполнены."
+    - "Не удалять и не заменять signing key/debug.keystore без явной необходимости."
+    - "Для установки поверх версии 1.19 требуется тот же приватный ключ подписи, которым подписана установленная версия."
+    - "Если ключ недоступен, сообщить об этом и не обещать обновление поверх старой версии без переустановки."
+
+input_files:
+  project_archive: "DualManga_1.20_handoff.zip"
+  original_apk: "DualManga_119.apk"
+  original_workflow: "build.yaml"
+  prepared_project_workflow: "build_dualmanga_120.yml"
+  extracted_project_directory: "DualManga_1.20_handoff/"
+
+project_layout:
+  java_sources: "DualManga_1.20_handoff/app/src/main/java/com/dualmanga/"
+  main_activity: "DualManga_1.20_handoff/app/src/main/java/com/dualmanga/MainActivity.java"
+  reader_activity: "DualManga_1.20_handoff/app/src/main/java/com/dualmanga/ReaderActivity.java"
+  sources: "DualManga_1.20_handoff/app/src/main/java/com/dualmanga/Sources.java"
+  android_manifest: "DualManga_1.20_handoff/app/src/main/AndroidManifest.xml"
+  app_gradle: "DualManga_1.20_handoff/app/build.gradle"
+  github_actions: "DualManga_1.20_handoff/.github/workflows/build.yml"
+  readme: "DualManga_1.20_handoff/README_FOR_NEXT_AI_RU.md"
+
+requested_behavior:
+  external_books:
+    supported_formats: ["PDF", "CBZ", "ZIP"]
+    remove_from_shelf:
+      label: "Убрать с полки (файл останется на устройстве)"
+      behavior:
+        - "Убрать запись из списка книг приложения."
+        - "Сохранить скрытие после перезапуска приложения и обновления версии."
+        - "Не удалять, не перемещать и не переименовывать исходный файл."
+        - "Не удалять исходный документ через ContentResolver или DocumentsContract."
+    restore:
+      label: "Скрытые книги — вернуть на полку"
+      behavior:
+        - "Показать скрытые книги."
+        - "Позволить вернуть выбранную книгу на полку."
+  local_app_folders:
+    behavior:
+      - "Оставить отдельное действие удаления локальной папки, созданной/импортированной внутрь приложения."
+      - "Чётко предупредить пользователя, что удаляются локальные копии внутри приложения."
+      - "Не применять удаление локальной папки к внешним URI."
+
+implementation_notes_from_handoff:
+  - "В подготовленном проекте заявлено хранение скрытых URI в SharedPreferences под ключом hidden_items. Проверь реализацию и корректность ключей URI."
+  - "Проверь, что фильтрация скрытых книг применяется при каждом сканировании выбранной библиотеки."
+  - "Проверь, что повторное сканирование дерева SAF не возвращает скрытую книгу на полку."
+  - "Проверь, что скрытие/восстановление не сбрасывает статус чтения, закладки и метаданные книги."
+  - "Проверь обработку URI-пермиссий и отсутствие попыток удалять внешние документы."
+
+build_configuration:
+  java_version: "17"
+  android_gradle_plugin: "8.5.2"
+  gradle_version: "8.9"
+  compile_sdk: 34
+  min_sdk: 30
+  expected_version_code: 21
+  expected_version_name: "1.20"
+  build_command: "gradle assembleDebug --no-daemon"
+  expected_debug_apk: "app/build/outputs/apk/debug/app-debug.apk"
+  github_release:
+    workflow_path: ".github/workflows/build.yml"
+    requirement: "Сборка APK и публикация артефакта/релиза через GitHub Actions."
+
+acceptance_tests:
+  - "Добавить внешний PDF из Download на полку, убрать его с полки и убедиться, что файл физически остался в Download."
+  - "Повторно выбрать ту же библиотеку/папку и убедиться, что скрытая книга не появляется снова."
+  - "Восстановить скрытую книгу и убедиться, что она снова отображается и открывается."
+  - "Повторить проверку для CBZ и ZIP."
+  - "Перезапустить приложение и проверить сохранение списка скрытых книг."
+  - "Проверить, что удаление локальной папки приложения работает отдельно и не затрагивает внешние файлы."
+  - "Собрать APK и проверить, что package/applicationId остаётся com.dualmanga."
+  - "Проверить подпись APK относительно установленной версии 1.19; если приватный ключ отсутствует, явно сообщить об ограничении."
+
+required_deliverables:
+  - "Исправленные исходники проекта, если найдены ошибки."
+  - "Рабочий GitHub Actions workflow с корректным повышением версии."
+  - "Собранный APK 1.20, только если сборка действительно прошла."
+  - "Краткий отчёт о выполненных тестах и известных ограничениях."
+  - "Инструкция по установке/обновлению на AYN Thor Max."
+
+final_response_language: "Russian"
