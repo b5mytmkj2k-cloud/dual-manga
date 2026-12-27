@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 16
-                  versionName '1.15'
+                  versionCode 17
+                  versionName '1.16'
               }
 
               signingConfigs {
@@ -211,6 +211,7 @@ jobs:
 
               static PageSource open(Context ctx, Uri uri, String kind) throws IOException {
                   ContentResolver cr = ctx.getContentResolver();
+                  if ("local".equals(kind)) return new LocalFolderSource(new java.io.File(uri.getPath()));
                   if ("folder".equals(kind)) return new FolderSource(cr, uri);
                   String magic = sniff(cr, uri);
                   if ("pdf".equals(magic)) return new PdfSource(cr, uri);
@@ -241,6 +242,7 @@ jobs:
               }
 
               static String displayName(Context ctx, Uri uri, String kind) {
+                  if ("local".equals(kind)) return new java.io.File(uri.getPath()).getName();
                   try {
                       if ("folder".equals(kind)) {
                           String id = DocumentsContract.getTreeDocumentId(uri);
@@ -685,6 +687,53 @@ jobs:
 
               // ---------- Папка с картинками ----------
 
+              /** Папка картинок внутри приложения (импортированная пользователем). */
+              static final class LocalFolderSource implements PageSource {
+                  private final List<java.io.File> files = new ArrayList<>();
+
+                  LocalFolderSource(java.io.File dir) throws IOException {
+                      java.io.File[] fs = dir.listFiles();
+                      if (fs != null) {
+                          for (java.io.File f : fs) {
+                              if (f.isFile() && isImage(f.getName())) files.add(f);
+                          }
+                      }
+                      Collections.sort(files, new java.util.Comparator<java.io.File>() {
+                          @Override public int compare(java.io.File a, java.io.File b) {
+                              return naturalCompare(a.getName(), b.getName());
+                          }
+                      });
+                      if (files.isEmpty()) throw new IOException("В папке нет картинок");
+                  }
+
+                  @Override public int count() { return files.size(); }
+
+                  @Override
+                  public Bitmap load(int i, int reqW, int reqH) throws IOException {
+                      try (InputStream in = new java.io.FileInputStream(files.get(i))) {
+                          return decode(readAll(in), reqW, reqH);
+                      }
+                  }
+
+                  @Override
+                  public int[] size(int i) {
+                      try (InputStream in = new java.io.FileInputStream(files.get(i))) {
+                          return boundsOf(in);
+                      } catch (IOException e) {
+                          return null;
+                      }
+                  }
+
+                  @Override
+                  public Bitmap loadRegion(int i, int top, int h, int outW, int outH) throws IOException {
+                      try (InputStream in = new java.io.FileInputStream(files.get(i))) {
+                          return decodeRegion(readAll(in), top, h, outW);
+                      }
+                  }
+
+                  @Override public void close() { }
+              }
+
               static final class FolderSource implements PageSource {
                   private final ContentResolver cr;
                   private final List<String> paths = new ArrayList<>();
@@ -994,9 +1043,9 @@ jobs:
           import android.content.DialogInterface;
           import android.content.Intent;
           import android.content.SharedPreferences;
+          import android.database.Cursor;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
-          import android.graphics.Color;
           import android.graphics.Rect;
           import android.graphics.Typeface;
           import android.graphics.drawable.GradientDrawable;
@@ -1005,6 +1054,7 @@ jobs:
           import android.os.Handler;
           import android.os.Looper;
           import android.os.SystemClock;
+          import android.provider.OpenableColumns;
           import android.text.InputType;
           import android.text.TextUtils;
           import android.view.Gravity;
@@ -1037,16 +1087,19 @@ jobs:
           import org.json.JSONException;
           import org.json.JSONObject;
 
-          /** Главный экран: сетка обложек. X — обложка и название, Y — поиск, A — открыть. */
+          /** Главный экран: полка с обложками. Разделы по статусу, X — обложка/название/страницы, Y — поиск. */
           public class MainActivity extends Activity {
               private static final int REQ_FILE = 1;
               private static final int REQ_FOLDER = 2;
               private static final int REQ_LIBRARY = 3;
               private static final int REQ_COVER = 4;
+              private static final int REQ_IMPORT = 5;
               static final String PREFS = "dualmanga";
 
+              private static final String[] SECTION_NAMES = {"Прочитано", "Не дочитано", "Не открывал"};
+
               private static final String HELP =
-                      "В библиотеке: стрелки — выбор, A — открыть, X — обложка и название, Y — поиск\n\n"
+                      "На полке: стрелки — выбор, A — открыть, X — обложка, название и страницы, Y — поиск\n\n"
                       + "Управление в читалке\n"
                       + "• A, R1, R2, ↓, →, громкость− — дальше\n"
                       + "• L1, L2, ↑, ←, громкость+ — назад\n"
@@ -1061,11 +1114,13 @@ jobs:
                       + "Для манги держи так, чтобы верхний экран был справа.\n\n"
                       + "Главы по порядку: в Telegram у файлов нажми ⋮ → «Сохранить в загрузки». "
                       + "Здесь нажми «Папка с главами» и выбери Download → Telegram. "
-                      + "Дочитал главу до конца — следующая откроется сама. «Назад» на первой странице откроет предыдущую главу.\n\n"
+                      + "Дочитал главу до конца — следующая откроется сама.\n\n"
+                      + "Новая папка: нажми «Новая папка с картинками», назови её и выбери картинки. "
+                      + "Они копируются в приложение, и папка появится на полке.\n\n"
                       + "Поддерживается: PDF, CBZ, ZIP и папки с картинками (jpg, png, webp). "
                       + "Место, где остановился, запоминается.";
 
-              /** Книга в сетке. key — стабильный ключ для обложки и названия. */
+              /** Книга на полке. key — стабильный ключ (uri): по нему хранятся обложка, название и статус. */
               static final class Item {
                   final String key;
                   final Uri uri;
@@ -1099,6 +1154,7 @@ jobs:
               private int cardW;
               private int loadSeq;
               private String coverTargetKey;
+              private File importDir;
               private long lastNavMs;
               private float hatX, hatY;
 
@@ -1121,9 +1177,9 @@ jobs:
                   queryLine = text("", 14, false);
                   queryLine.setTextColor(0xFFFF5FA2);
                   root.addView(queryLine);
+                  root.addView(button("＋   Новая папка с картинками", new View.OnClickListener() { @Override public void onClick(View v) { newFolderDialog(); } }));
                   root.addView(button("📄   Открыть файл (PDF, CBZ, ZIP)", new View.OnClickListener() { @Override public void onClick(View v) { pickFile(); } }));
                   root.addView(button("📚   Папка с главами (например Download/Telegram)", new View.OnClickListener() { @Override public void onClick(View v) { pickLibrary(); } }));
-                  root.addView(button("📁   Открыть папку с картинками", new View.OnClickListener() { @Override public void onClick(View v) { pickFolder(); } }));
                   libraryTitle = text("", 20, true);
                   root.addView(libraryTitle);
                   gridBox = new LinearLayout(this);
@@ -1139,25 +1195,52 @@ jobs:
                   loadAll();
               }
 
-              // ---------- список книг ----------
+              // ---------- полка ----------
 
-              /** Берёт книги из папки с главами или, если её нет, недавние. */
+              private File shelfDir() {
+                  File d = new File(getFilesDir(), "shelf");
+                  d.mkdirs();
+                  return d;
+              }
+
+              /** Папки, которые пользователь создал в приложении. */
+              private List<Item> shelfItems() {
+                  List<Item> out = new ArrayList<Item>();
+                  File[] dirs = shelfDir().listFiles();
+                  if (dirs != null) {
+                      for (File d : dirs) {
+                          if (d.isDirectory()) {
+                              out.add(new Item(Uri.fromFile(d).toString(), Uri.fromFile(d), "local", d.getName(), null));
+                          }
+                      }
+                  }
+                  return out;
+              }
+
+              private List<Item> recentItems() {
+                  List<Item> out = new ArrayList<Item>();
+                  try {
+                      JSONArray arr = new JSONArray(prefs().getString("recent", "[]"));
+                      for (int i = 0; i < arr.length(); i++) {
+                          JSONObject o = arr.getJSONObject(i);
+                          String uri = o.getString("uri");
+                          out.add(new Item(uri, Uri.parse(uri), o.optString("kind", "file"), o.optString("title", "?"), null));
+                      }
+                  } catch (JSONException ignored) {
+                  }
+                  return out;
+              }
+
+              /** Собирает полку: свои папки и книги из папки с главами; если пусто — недавние. */
               private void loadAll() {
                   final int seq = ++loadSeq;
                   final String lib = prefs().getString("library", null);
+                  final List<Item> shelf = shelfItems();
                   if (lib == null) {
                       libraryTitle.setVisibility(View.GONE);
                       all.clear();
-                      try {
-                          JSONArray arr = new JSONArray(prefs().getString("recent", "[]"));
-                          for (int i = 0; i < arr.length(); i++) {
-                              JSONObject o = arr.getJSONObject(i);
-                              String uri = o.getString("uri");
-                              String kind = o.optString("kind", "file");
-                              all.add(new Item(uri, Uri.parse(uri), kind, o.optString("title", "?"), null));
-                          }
-                      } catch (JSONException ignored) {
-                      }
+                      all.addAll(shelf);
+                      if (shelf.isEmpty()) all.addAll(recentItems());
                       applyFilter();
                       return;
                   }
@@ -1173,6 +1256,7 @@ jobs:
                               public void run() {
                                   if (isDestroyed() || seq != loadSeq) return;
                                   all.clear();
+                                  all.addAll(shelf);
                                   for (Sources.Entry e : books) {
                                       all.add(new Item(e.uri.toString(), e.uri, "file", e.name, tree));
                                   }
@@ -1183,16 +1267,28 @@ jobs:
                   }).start();
               }
 
-              /** Фильтр по названию (Y — поиск). */
+              /** Поиск по названию и порядок разделов: прочитано, не дочитано, не открывал. */
               private void applyFilter() {
                   items.clear();
                   String q = query.toLowerCase(Locale.ROOT);
+                  List<Item>[] groups = new List[3];
+                  for (int g = 0; g < 3; g++) groups[g] = new ArrayList<Item>();
                   for (Item it : all) {
-                      if (q.isEmpty() || titleOf(it).toLowerCase(Locale.ROOT).contains(q)) items.add(it);
+                      if (!q.isEmpty() && !titleOf(it).toLowerCase(Locale.ROOT).contains(q)) continue;
+                      groups[sectionOf(it)].add(it);
                   }
+                  for (List<Item> g : groups) items.addAll(g);
                   if (focus >= items.size()) focus = Math.max(0, items.size() - 1);
                   queryLine.setText(query.isEmpty() ? "" : "Поиск: " + query + "  (" + items.size() + ")");
                   renderGrid();
+              }
+
+              /** 0 — прочитано, 1 — не дочитано, 2 — не открывал. */
+              private int sectionOf(Item it) {
+                  String st = statusOf(this, it.key);
+                  if ("read".equals(st)) return 0;
+                  if ("reading".equals(st)) return 1;
+                  return 2;
               }
 
               private void renderGrid() {
@@ -1203,20 +1299,34 @@ jobs:
                   cardW = (screen - dp(48)) / cols - dp(8);
                   if (items.isEmpty()) {
                       gridBox.addView(text(query.isEmpty()
-                              ? "Здесь пусто. Выбери папку с главами или открой файл."
+                              ? "Полка пуста. Нажми «Новая папка с картинками» или выбери папку с главами."
                               : "Ничего не найдено по «" + query + "»", 14, false));
                       return;
                   }
+                  int[] counts = new int[3];
+                  for (Item it : items) counts[sectionOf(it)]++;
+                  int lastSec = -1;
                   LinearLayout row = null;
+                  int inRow = 0;
                   for (int i = 0; i < items.size(); i++) {
-                      if (i % cols == 0) {
+                      Item it = items.get(i);
+                      int sec = sectionOf(it);
+                      if (sec != lastSec) {
+                          gridBox.addView(text(SECTION_NAMES[sec] + "  (" + counts[sec] + ")", 16, true));
+                          lastSec = sec;
+                          row = null;
+                          inRow = 0;
+                      }
+                      if (row == null || inRow == cols) {
                           row = new LinearLayout(this);
                           row.setOrientation(LinearLayout.HORIZONTAL);
                           gridBox.addView(row);
+                          inRow = 0;
                       }
-                      View card = card(items.get(i), i);
+                      View card = card(it, i);
                       row.addView(card);
                       cards.add(card);
+                      inRow++;
                   }
                   updateFocus();
               }
@@ -1263,7 +1373,6 @@ jobs:
                   return card;
               }
 
-              /** Подсветка выбранной карточки и прокрутка к ней. */
               private void updateFocus() {
                   for (int i = 0; i < cards.size(); i++) {
                       GradientDrawable box = new GradientDrawable();
@@ -1302,7 +1411,7 @@ jobs:
                   startActivity(i);
               }
 
-              // ---------- обложки и названия ----------
+              // ---------- обложки, названия, статусы ----------
 
               private String titleOf(Item it) {
                   String t = metaGet(it.key).optString("title", "");
@@ -1387,19 +1496,24 @@ jobs:
               }
 
               private void editItem(final Item it) {
+                  final boolean local = "local".equals(it.kind);
+                  List<String> labels = new ArrayList<String>();
+                  labels.add("Выбрать обложку (фото)");
+                  labels.add("Изменить название");
+                  labels.add("Вернуть автообложку");
+                  if (local) labels.add("Добавить картинки в папку");
                   new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                           .setTitle(titleOf(it))
-                          .setItems(new String[]{
-                                  "Выбрать обложку (фото)",
-                                  "Изменить название",
-                                  "Вернуть автообложку"
-                          }, new DialogInterface.OnClickListener() {
+                          .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
                               @Override public void onClick(DialogInterface d, int which) {
                                   if (which == 0) pickCover(it);
                                   else if (which == 1) renameItem(it);
-                                  else {
+                                  else if (which == 2) {
                                       metaPut(it.key, "cover", null);
                                       renderGrid();
+                                  } else {
+                                      importDir = new File(it.uri.getPath());
+                                      pickImages();
                                   }
                               }
                           })
@@ -1431,6 +1545,92 @@ jobs:
                           })
                           .setNegativeButton("Отмена", null)
                           .show();
+              }
+
+              /** Новая папка в приложении: название, потом выбор картинок. */
+              private void newFolderDialog() {
+                  final EditText et = new EditText(this);
+                  et.setSingleLine(true);
+                  et.setHint("название");
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Новая папка")
+                          .setView(et)
+                          .setPositiveButton("Дальше", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  String name = et.getText().toString().trim();
+                                  File dir = new File(shelfDir(), "b" + System.currentTimeMillis());
+                                  dir.mkdirs();
+                                  metaPut(Uri.fromFile(dir).toString(), "title", name.isEmpty() ? dir.getName() : name);
+                                  importDir = dir;
+                                  pickImages();
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              private void pickImages() {
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType("image/*");
+                  i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                  startActivityForResult(i, REQ_IMPORT);
+              }
+
+              /** Копирует выбранные картинки в папку приложения, в порядке выбора. */
+              private void importPicked(Intent data) {
+                  final List<Uri> uris = new ArrayList<Uri>();
+                  if (data.getClipData() != null) {
+                      for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                          uris.add(data.getClipData().getItemAt(i).getUri());
+                      }
+                  } else if (data.getData() != null) {
+                      uris.add(data.getData());
+                  }
+                  final File dir = importDir;
+                  if (dir == null || uris.isEmpty()) return;
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          int copied = 0;
+                          for (Uri u : uris) {
+                              try {
+                                  String name = displayNameOf(u);
+                                  String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT) : ".jpg";
+                                  int idx = dir.listFiles() == null ? 0 : dir.listFiles().length;
+                                  File f = new File(dir, String.format(Locale.ROOT, "%04d%s", idx, ext));
+                                  InputStream in = getContentResolver().openInputStream(u);
+                                  if (in == null) continue;
+                                  FileOutputStream out = new FileOutputStream(f);
+                                  byte[] buf = new byte[65536];
+                                  int r;
+                                  while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+                                  out.close();
+                                  in.close();
+                                  copied++;
+                              } catch (IOException ignored) {
+                              }
+                          }
+                          final int n = copied;
+                          main.post(new Runnable() {
+                              @Override public void run() {
+                                  Toast.makeText(MainActivity.this, "Добавлено страниц: " + n, Toast.LENGTH_SHORT).show();
+                                  if (!isDestroyed()) loadAll();
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              private String displayNameOf(Uri u) {
+                  try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                      if (c != null && c.moveToFirst()) {
+                          String n = c.getString(0);
+                          if (n != null) return n;
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  return "page.jpg";
               }
 
               private void searchDialog() {
@@ -1483,6 +1683,26 @@ jobs:
                       else o.put(field, value);
                       all.put(key, o);
                       prefs().edit().putString("meta", all.toString()).apply();
+                  } catch (JSONException ignored) {
+                  }
+              }
+
+              /** Статус книги для читалки и полки: "read", "reading" или пусто (не открывал). */
+              static String statusOf(Context c, String key) {
+                  try {
+                      JSONObject m = new JSONObject(c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("status", "{}"));
+                      return m.optString(key, "");
+                  } catch (JSONException e) {
+                      return "";
+                  }
+              }
+
+              static void setStatus(Context c, String key, String status) {
+                  SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  try {
+                      JSONObject m = new JSONObject(p.getString("status", "{}"));
+                      m.put(key, status);
+                      p.edit().putString("status", m.toString()).apply();
                   } catch (JSONException ignored) {
                   }
               }
@@ -1561,14 +1781,15 @@ jobs:
                   startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_LIBRARY);
               }
 
-              private void pickFolder() {
-                  startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_FOLDER);
-              }
-
               @Override
               protected void onActivityResult(int req, int res, Intent data) {
                   super.onActivityResult(req, res, data);
-                  if (res != RESULT_OK || data == null || data.getData() == null) return;
+                  if (res != RESULT_OK || data == null) return;
+                  if (req == REQ_IMPORT) {
+                      importPicked(data);
+                      return;
+                  }
+                  if (data.getData() == null) return;
                   final Uri uri = data.getData();
                   if (req == REQ_COVER) {
                       setCoverFromPicked(uri);
@@ -1584,7 +1805,7 @@ jobs:
                       loadAll();
                       return;
                   }
-                  open(uri, req == REQ_FOLDER ? "folder" : "file");
+                  if (req == REQ_FILE || req == REQ_FOLDER) open(uri, req == REQ_FOLDER ? "folder" : "file");
               }
 
               /** Сохраняем выбранную картинку как обложку книги (в фоне). */
@@ -1624,7 +1845,7 @@ jobs:
               // ---------- для читалки ----------
 
               static void addRecent(Context c, String uri, String kind, String title) {
-                  SharedPreferences p = c.getSharedPreferences(PREFS, MODE_PRIVATE);
+                  SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
                   try {
                       JSONArray old = new JSONArray(p.getString("recent", "[]"));
                       JSONArray now = new JSONArray();
@@ -2091,6 +2312,9 @@ jobs:
                   posKey = persisted ? "pos:" + uri : "pos:name:" + name + ":" + raw.count();
                   findSiblings(sib, name, tree);
                   if (persisted) MainActivity.addRecent(this, uri.toString(), kind, name);
+                  if (persisted && !"read".equals(MainActivity.statusOf(this, uri.toString()))) {
+                      MainActivity.setStatus(this, uri.toString(), "reading");
+                  }
                   syncBottom();
                   zoom = clampZoom(prefs.getFloat("szoom:" + posKey, 1f));
                   pos = prefs.getFloat("spos:" + posKey, 0f);
@@ -2553,6 +2777,7 @@ jobs:
                   float S = stripS();
                   double maxP = maxPos();
                   if (dir > 0 && pos >= maxP - 1e-6) {
+                      markRead();
                       if (!openSibling(1)) showInfo("Конец книги", true);
                       return;
                   }
@@ -2731,6 +2956,7 @@ jobs:
                   }
                   int n = page + effectiveStep();
                   if (n >= src.count()) {
+                      markRead();
                       if (!openSibling(1)) showInfo("Конец книги", true);
                       return;
                   }
@@ -2769,6 +2995,11 @@ jobs:
                   showInfo("Открываю…", false);
                   startOpen(uri, kind);
                   return true;
+              }
+
+              /** Главу дочитали до конца — статус «прочитано». */
+              private void markRead() {
+                  if (persisted && uri != null) MainActivity.setStatus(this, uri.toString(), "read");
               }
 
               private void goTo(int p) {
