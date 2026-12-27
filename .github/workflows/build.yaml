@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 11
-                  versionName '1.10'
+                  versionCode 12
+                  versionName '1.11'
               }
 
               signingConfigs {
@@ -1303,6 +1303,11 @@ jobs:
               private Sources.SlicedSource src;    // страницы для paged-режимов
               private double[] yU;                 // начало каждой страницы в единицах ширины, последний — общая высота
               private Bitmap[] lastBmp;            // последняя готовая версия каждой страницы (показываем, пока декодируется новая)
+              private int[] pageW;                 // размеры страниц (для нарезки длинных страниц ленты)
+              private int[] pageH;
+              /** Высота куска ленты в пикселях вывода: длинные страницы режутся, чтобы не превышать лимит видеочипа. */
+              static final int TILE_PX = 1200;
+              private final java.util.HashMap<String, Bitmap> lastTile = new java.util.HashMap<String, Bitmap>();
               private Uri uri;
               private String kind = "file";
               private String title = "";
@@ -1572,6 +1577,14 @@ jobs:
                   int n = sz.length;
                   yU = new double[n + 1];
                   lastBmp = new Bitmap[n];
+                  pageW = new int[n];
+                  pageH = new int[n];
+                  lastTile.clear();
+                  for (int i = 0; i < n; i++) {
+                      int[] q = sz[i];
+                      pageW[i] = (q != null && q[0] > 0) ? q[0] : 1000;
+                      pageH[i] = (q != null && q[1] > 0) ? q[1] : 1400;
+                  }
                   for (int i = 0; i < n; i++) {
                       int[] s = sz[i];
                       double w = (s != null && s[0] > 0) ? s[0] : 1000.0;
@@ -1915,7 +1928,7 @@ jobs:
 
               /** Вызывается из StripView: window 0 — верхний экран, 1 — нижний. */
               void drawStrip(Canvas c, int vw, int vh, int win) {
-                  if (rawSrc == null || yU == null) return;
+                  if (rawSrc == null || yU == null || pageW == null) return;
                   float W = stripW();
                   float H = stripH();
                   if (W <= 0 || H <= 0) return;
@@ -1929,10 +1942,78 @@ jobs:
                       float pb = (float) (yU[i + 1] * S);
                       if (pb <= top) continue;
                       if (py >= top + vh) break;
-                      tmpRect.set(x0, py - top, x0 + S, pb - top);
-                      Bitmap b = pageBitmap(i, bucket);
-                      if (b != null) c.drawBitmap(b, null, tmpRect, null);
+                      int w = pageW[i];
+                      int h = pageH[i];
+                      float srcTile = Math.max(1f, TILE_PX * (float) w / bucket);   // строк исходника в одном куске
+                      int tiles = (int) Math.ceil(h / srcTile);
+                      if (tiles <= 1) {
+                          tmpRect.set(x0, py - top, x0 + S, pb - top);
+                          Bitmap b = pageBitmap(i, bucket);
+                          if (b != null) c.drawBitmap(b, null, tmpRect, null);
+                          continue;
+                      }
+                      float tileScreen = srcTile * S / w;                              // высота куска на экране
+                      for (int k = 0; k < tiles; k++) {
+                          float ty0 = py + k * tileScreen;
+                          float ty1 = Math.min(pb, ty0 + tileScreen);
+                          if (ty1 <= top) continue;
+                          if (ty0 >= top + vh) break;
+                          tmpRect.set(x0, ty0 - top, x0 + S, ty1 - top);
+                          Bitmap b = tileBitmap(i, k, bucket, srcTile, w, h);
+                          if (b != null) c.drawBitmap(b, null, tmpRect, null);
+                      }
                   }
+              }
+
+              /** Один кусок длинной страницы ленты. */
+              private Bitmap tileBitmap(final int i, final int k, final int bucket, final float srcTile, final int w, final int h) {
+                  final int bid = bookId;
+                  final String key = "t" + bid + ":" + i + ":" + k + "@" + bucket;
+                  Bitmap cached = cache.get(key);
+                  if (cached != null) return cached;
+                  Bitmap fallback = lastTile.get(i + ":" + k);
+                  synchronized (pending) {
+                      if (pending.contains(key)) return fallback;
+                      pending.add(key);
+                  }
+                  final Sources.PageSource s = rawSrc;
+                  if (s == null) {
+                      synchronized (pending) { pending.remove(key); }
+                      return fallback;
+                  }
+                  final int top = Math.round(k * srcTile);
+                  final int hs = Math.max(1, Math.min(Math.round(srcTile), h - top));
+                  final int outH = Math.max(1, Math.round(hs * (float) bucket / w));
+                  submit(new Runnable() {
+                      @Override public void run() {
+                          Bitmap nb = null;
+                          String err = null;
+                          try {
+                              nb = s.loadRegion(i, top, hs, bucket, outH);
+                          } catch (Throwable t) {
+                              nb = null;
+                              err = t.toString();
+                          }
+                          final Bitmap fb = nb;
+                          final String fe = err;
+                          synchronized (pending) { pending.remove(key); }
+                          main.post(new Runnable() {
+                              @Override public void run() {
+                                  if (bid != bookId) return;
+                                  if (fb != null) {
+                                      cache.put(key, fb);
+                                      if (lastTile.size() >= 8) lastTile.clear();
+                                      lastTile.put(i + ":" + k, fb);
+                                  } else if (fe != null && !stripErrorShown) {
+                                      stripErrorShown = true;
+                                      showInfo("Не открылась страница " + (i + 1) + ": " + fe, true);
+                                  }
+                                  invalidateStrip();
+                              }
+                          });
+                      }
+                  });
+                  return fallback;
               }
 
               private Bitmap pageBitmap(final int i, final int bucket) {
