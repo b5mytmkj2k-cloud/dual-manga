@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.dualmanga'
                   minSdk 30
                   targetSdk 34
-                  versionCode 24
-                  versionName '1.23'
+                  versionCode 25
+                  versionName '1.24'
               }
 
               signingConfigs {
@@ -1328,7 +1328,9 @@ jobs:
                   String q = query.toLowerCase(Locale.ROOT);
                   List<Item>[] groups = new List[3];
                   for (int g = 0; g < 3; g++) groups[g] = new ArrayList<Item>();
+                  JSONObject inFolder = inFolderAll();
                   for (Item it : all) {
+                      if (inFolder.has(it.key)) continue;          // уже в папке — на полке не показываем
                       if (!q.isEmpty() && !titleOf(it).toLowerCase(Locale.ROOT).contains(q)) continue;
                       groups[sectionOf(it)].add(it);
                   }
@@ -1718,6 +1720,7 @@ jobs:
                                   if (!cover.isEmpty()) new File(coverDir(), cover).delete();
                                   new File(coverDir(), autoName(it.key)).delete();
                                   deleteTree(new File(it.uri.getPath()));
+                                  removeInFolder(it.key, null);
                                   metaRemoveKey(it.key);
                                   removeStatus(MainActivity.this, it.key);
                                   thumbQueued.remove(it.key);
@@ -1938,6 +1941,41 @@ jobs:
                       }
                   });
                   return out;
+              }
+
+              /** Какие книги из библиотеки уже лежат в папках: исходный ключ → "папка|имя файла". */
+              private JSONObject inFolderAll() {
+                  try {
+                      return new JSONObject(prefs().getString("inFolder", "{}"));
+                  } catch (JSONException e) {
+                      return new JSONObject();
+                  }
+              }
+
+              private void putInFolder(String sourceKey, String value) {
+                  JSONObject m = inFolderAll();
+                  try {
+                      m.put(sourceKey, value);
+                  } catch (JSONException ignored) {
+                  }
+                  prefs().edit().putString("inFolder", m.toString()).apply();
+              }
+
+              /** fileName == null — все книги папки; иначе только эта книга. */
+              private void removeInFolder(String folderKey, String fileName) {
+                  JSONObject m = inFolderAll();
+                  List<String> drop = new ArrayList<String>();
+                  java.util.Iterator<String> keys = m.keys();
+                  while (keys.hasNext()) {
+                      String k = keys.next();
+                      String v = m.optString(k, "");
+                      boolean hit = fileName == null
+                              ? v.startsWith(folderKey + "|")
+                              : v.equals(folderKey + "|" + fileName);
+                      if (hit) drop.add(k);
+                  }
+                  for (String k : drop) m.remove(k);
+                  prefs().edit().putString("inFolder", m.toString()).apply();
               }
 
               /** Имя книги как есть; если такое уже есть — с номером в скобках. */
@@ -2213,6 +2251,7 @@ jobs:
                                   int removed = 0;
                                   for (int i : idx) {
                                       File f = pageFiles.get(i);
+                                      if (pagesBooks) removeInFolder(pagesItem.key, f.getName());
                                       if (f.delete()) removed++;
                                       thumbCache.remove(f.getPath());
                                   }
@@ -2300,12 +2339,15 @@ jobs:
                           int copied = 0;
                           int skipped = 0;
                           String err = "";
+                          final String folderKey = Uri.fromFile(dir).toString();
+                          final List<String[]> hits = new ArrayList<String[]>();
                           for (Item it : books) {
                               try {
                                   String name = displayNameOf(it.uri);
                                   File f = new File(dir, name);
                                   if (f.exists()) {
                                       skipped++;
+                                      hits.add(new String[]{it.key, folderKey + "|" + name});
                                       continue;
                                   }
                                   InputStream in = getContentResolver().openInputStream(it.uri);
@@ -2323,6 +2365,7 @@ jobs:
                                       in.close();
                                   }
                                   copied++;
+                                  hits.add(new String[]{it.key, folderKey + "|" + name});
                               } catch (Exception e) {
                                   err = e.toString();
                               }
@@ -2333,6 +2376,7 @@ jobs:
                           final String fe = err;
                           main.post(new Runnable() {
                               @Override public void run() {
+                                  for (String[] h : hits) putInFolder(h[0], h[1]);
                                   String msg = "Добавлено глав: " + n + " из " + total;
                                   if (sk > 0) msg += ", уже были: " + sk;
                                   if (!fe.isEmpty()) msg += " (" + fe + ")";
